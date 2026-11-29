@@ -141,3 +141,73 @@ def test_kelayakan_lapor_regional():
              "uji_tahan_stasiun": {u: {"r2_model": 0.6, "r2_regional_saja": 0.5} for u in "abcd"}}
     assert validasi.kelayakan_lapor(gagal, True)["layak"] is False
     assert validasi.kelayakan_lapor(lolos, True)["layak"] is True
+
+
+# ── Simpanan per jam & hitung awal (jalur API, tanpa data suntikan) ─────────
+
+def _jam_sekarang():
+    return int(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).timestamp())
+
+
+@pytest.fixture
+def produksi(monkeypatch):
+    """Jalur API dengan hasil inversi, peta sumber, dan cuaca palsu; menghitung pemanggilan."""
+    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI):
+        d.clear()
+    j0 = _jam_sekarang()
+    m = {"u10": 3.0, "arah": 270.0, "awan": 50.0, "radiasi": 400.0, "hujan": 0.0, "suhu_k": 300.0, "siang": True}
+    panggil = {"cuaca": 0, "hitung": 0}
+
+    def cuaca_palsu(lat, lon, klien=None):
+        panggil["cuaca"] += 1
+        return {j0 + 3600 * h: dict(m) for h in range(-23, 8)}
+
+    asli = peta._hitung_medan_bingkai
+
+    def hitung(*a, **k):
+        panggil["hitung"] += 1
+        return asli(*a, **k)
+
+    monkeypatch.setattr(jalankan, "muat_hasil", lambda path=None: _hasil())
+    monkeypatch.setattr(peta.sumber, "muat_geojson", lambda path: [_kotak(2.150, 117.455)])
+    monkeypatch.setattr(peta.meteo, "ambil_prakiraan", cuaca_palsu)
+    monkeypatch.setattr(peta, "_hitung_medan_bingkai", hitung)
+    yield panggil
+    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI):
+        d.clear()
+
+
+def test_simpanan_satu_hitungan_untuk_ambang_berbeda(produksi):
+    a = peta.peta_prakiraan("pm25", [0, 1], "teridentifikasi", 300.0, 0.0)
+    b = peta.peta_prakiraan("pm25", [0, 1], "teridentifikasi", 300.0, 50.0)
+    assert produksi["hitung"] == 1 and produksi["cuaca"] == 1
+    assert 0 < len(b["frames"][0]["grid"]) < len(a["frames"][0]["grid"])
+    assert all(v >= 50.0 for _, _, v in b["frames"][0]["grid"])
+    assert a["frames"][0]["maks"] == b["frames"][0]["maks"]
+
+
+def test_cuaca_diambil_sekali_per_jam_untuk_pilihan_berbeda(produksi):
+    peta.peta_prakiraan("pm25", [0], "teridentifikasi", 300.0, 1.0)
+    peta.peta_prakiraan("pm25", [0], "semua", 300.0, 1.0)
+    peta.peta_prakiraan("pm25", None, "semua", 300.0, 1.0, "24_jam")
+    assert produksi["hitung"] == 3 and produksi["cuaca"] == 1
+
+
+def test_prahitung_mengisi_semua_kombinasi(produksi):
+    assert peta.prahitung() == 4          # pm25 × (prakiraan, 24_jam) × (teridentifikasi, semua)
+    n = produksi["hitung"]
+    peta.peta_prakiraan("pm25", list(range(7)), "semua", 300.0, 10.0, "prakiraan")
+    peta.peta_prakiraan("pm25", list(range(7)), "teridentifikasi", 300.0, 10.0, "24_jam")
+    assert produksi["hitung"] == n
+
+
+def test_data_suntikan_tidak_memakai_simpanan(produksi):
+    peta.peta_prakiraan("pm25", [0], hasil=_hasil(), fitur=[_kotak(2.150, 117.455)], cuaca=_cuaca(),
+                        sekarang=SEKARANG)
+    assert not peta._MEDAN
+
+
+def test_simpanan_jam_lalu_dibuang(produksi):
+    peta._MEDAN[("lama", _jam_sekarang() - 3600)] = {}
+    peta.peta_prakiraan("pm25", [0], "teridentifikasi", 300.0, 1.0)
+    assert peta._MEDAN and all(k[-1] == _jam_sekarang() for k in peta._MEDAN)

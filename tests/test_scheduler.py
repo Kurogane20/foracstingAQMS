@@ -2,7 +2,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.scheduler import BAWAAN_MENIT, detik_hingga_menit, menit_jadwal, scheduler_aktif
+from app.scheduler import (BAWAAN_MENIT, BAWAAN_MENIT_PRAHITUNG, detik_hingga_menit, menit_jadwal,
+                           menit_prahitung, prahitung_aktif, scheduler_aktif)
 
 UTC = timezone.utc
 
@@ -41,3 +42,22 @@ def test_scheduler_aktif_dari_env(monkeypatch, nilai, harap):
     else:
         monkeypatch.setenv("INTERNAL_SCHEDULER", nilai)
     assert scheduler_aktif() is harap
+
+
+@pytest.mark.parametrize("nilai,harap", [(None, BAWAAN_MENIT_PRAHITUNG), ("7", 7), ("60", BAWAAN_MENIT_PRAHITUNG),
+                                         ("abc", BAWAAN_MENIT_PRAHITUNG)])
+def test_menit_prahitung_dari_env(monkeypatch, nilai, harap):
+    if nilai is None:
+        monkeypatch.delenv("DISPERSI_PRAHITUNG_MINUTE", raising=False)
+    else:
+        monkeypatch.setenv("DISPERSI_PRAHITUNG_MINUTE", nilai)
+    assert menit_prahitung() == harap
+
+
+@pytest.mark.parametrize("nilai,harap", [(None, True), ("0", False), ("off", False), ("1", True)])
+def test_prahitung_aktif_dari_env(monkeypatch, nilai, harap):
+    if nilai is None:
+        monkeypatch.delenv("DISPERSI_PRAHITUNG", raising=False)
+    else:
+        monkeypatch.setenv("DISPERSI_PRAHITUNG", nilai)
+    assert prahitung_aktif() is harap

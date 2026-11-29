@@ -16,7 +16,7 @@ from app.routers.accuracy import router as accuracy_router
 from app.routers.dispersion import router as dispersion_router
 from app.routers.dispersi_v2 import router as dispersi_v2_router
 from app.config import LOGS_DIR
-from app.scheduler import detik_hingga_menit, menit_jadwal, scheduler_aktif
+from app.scheduler import detik_hingga_menit, menit_jadwal, menit_prahitung, prahitung_aktif, scheduler_aktif
 
 os.makedirs(LOGS_DIR, exist_ok=True)
 logging.basicConfig(
@@ -68,10 +68,28 @@ def _hourly_predict_worker() -> None:
             logger.error(f"[scheduler] Worker cycle failed: {e}")
 
 
+def _prahitung_peta_worker() -> None:
+    """Background thread: hitung awal peta dispersi v2 tiap jam (rata-rata 24 jam ±47 dtk per polutan)."""
+    logger = logging.getLogger(__name__)
+    menit = menit_prahitung()
+    while True:
+        _time.sleep(detik_hingga_menit(datetime.now(timezone.utc), menit))
+        try:
+            from app.services.dispersi import peta
+            mulai = _time.time()
+            n = peta.prahitung()
+            logger.info(f"[peta] Hitung awal {n} kombinasi peta dispersi v2 selesai dalam {_time.time() - mulai:.0f} dtk")
+        except Exception as e:
+            logger.error(f"[peta] Hitung awal peta dispersi v2 gagal: {e}")
+
+
 if scheduler_aktif():
     threading.Thread(target=_hourly_predict_worker, daemon=True).start()
 else:
     logging.getLogger(__name__).info("[scheduler] Penjadwal internal dimatikan (INTERNAL_SCHEDULER)")
+
+if scheduler_aktif() and prahitung_aktif():
+    threading.Thread(target=_prahitung_peta_worker, daemon=True).start()
 
 
 @app.get("/health")

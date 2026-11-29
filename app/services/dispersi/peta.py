@@ -11,7 +11,11 @@ diberi peringatan dan hanya layak untuk ilustrasi.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+import logging
 import math
+import threading
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -110,7 +114,7 @@ def hitung_medan(kelompok: list[Kelompok], q_pakai: dict[str, dict], met_per_uid
         if met["u10"] < par["angin_tenang_m_s"]:
             met = dict(met, u10=par["angin_tenang_m_s"])   # angin tenang: batas bawah, ditandai di hasil
         c = q_pakai[k.kunci]["q"] * kontribusi_kelompok(k, ge, gn, met, diameter_um, par,
-                                                        par.get("jangkauan_peta_km", 10.0) * 1000.0)
+                                                        par.get("jangkauan_peta_km", 20.0) * 1000.0)
         total += c
         puncak[k.kunci] = round(float(c.max()), 1)
     return total, puncak
@@ -135,26 +139,62 @@ def _peringatan(hasil: dict, polutan: str, q_pakai: dict, sertakan: str) -> list
     return w
 
 
-def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None, sertakan: str = "teridentifikasi",
-                   langkah_m: float = 300.0, ambang_ug: float = 1.0, mode: str = "prakiraan",
-                   hasil: dict | None = None, fitur: list[dict] | None = None,
-                   cuaca: dict[str, dict[int, dict]] | None = None, sekarang: datetime | None = None) -> dict:
-    """Peta per jam (mode "prakiraan") atau rata-rata 24 jam terakhir (mode "24_jam")."""
+# ── Simpanan per jam ─────────────────────────────────────────────────────────
+# Medan kadar mentah (sebelum ambang) dan cuaca prakiraan disimpan di memori untuk jam berjalan.
+# Kunci memuat jam (UTC, dibulatkan) di posisi terakhir; kunci jam lain dibuang saat jam berganti.
+# Hitung rata-rata 24 jam semua sumber ±47 dtk, jadi prahitung() mengisinya tiap jam.
+_MEDAN: dict[tuple, dict] = {}
+_CUACA: dict[tuple, dict] = {}
+_KUNCI: dict[tuple, threading.Lock] = {}
+_KUNCI_INDUK = threading.Lock()
+logger = logging.getLogger(__name__)
+
+
+def _kunci_untuk(k: tuple) -> threading.Lock:
+    with _KUNCI_INDUK:
+        return _KUNCI.setdefault(k, threading.Lock())
+
+
+def _buang_jam_lain(jam0: int) -> None:
+    with _KUNCI_INDUK:
+        for d in (_MEDAN, _CUACA, _KUNCI):
+            for k in [k for k in d if k[-1] != jam0]:
+                d.pop(k, None)
+
+
+def _sidik_parameter(par: dict) -> str:
+    return hashlib.sha1(json.dumps(par, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def _cuaca_stasiun(stasiun: list[dict], perlu: set[str], jam0: int, pakai_simpanan: bool) -> dict[str, dict[int, dict]]:
+    out, ambil = {}, []
+    for s in stasiun:
+        if s["uid"] not in perlu:
+            continue
+        k = (s["uid"], round(s["lat"], 4), round(s["lon"], 4), jam0)
+        if pakai_simpanan and k in _CUACA:
+            out[s["uid"]] = _CUACA[k]
+        else:
+            ambil.append((s, k))
+    if ambil:
+        with httpx.Client(timeout=30.0) as c:
+            for s, k in ambil:
+                out[s["uid"]] = meteo.ambil_prakiraan(s["lat"], s["lon"], c)
+                if pakai_simpanan:
+                    _CUACA[k] = out[s["uid"]]
+    return out
+
+
+def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, langkah_m: float, mode: str,
+                          hasil: dict, fitur: list[dict], cuaca: dict | None, jam0: int, par: dict,
+                          pakai_simpanan: bool) -> dict:
+    """Bagian peta yang mahal: medan kadar per bingkai tanpa ambang."""
     from app.services.dispersi import jalankan
 
-    par = parameter.muat_parameter()
-    hasil = hasil or jalankan.muat_hasil()
-    if hasil is None:
-        raise ValueError("Belum ada hasil inversi (jalankan scripts/dispersi_inversi.py atau POST /dispersi/v2/inversi)")
-    if polutan not in hasil["polutan"]:
-        raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi")
-    if fitur is None:
-        fitur = sumber.muat_geojson(parameter.DATA_DIR / "sumber.geojson")
     proj = jalankan.PROYEKSI
     stasiun = hasil["stasiun"]
     q_pakai = pilih_q(hasil, polutan, sertakan)
     kel = [k for k in kelompok_peta(fitur, par, stasiun, proj) if k.kunci in q_pakai]
-    diam = par["polutan"][polutan]["diameter_um"]
     dasar = {
         "versi": "dispersi-v2", "label": "indikatif", "polutan": polutan, "satuan": "µg/m³",
         "mode": mode, "sertakan": sertakan,
@@ -164,24 +204,16 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
         "asumsi": hasil.get("asumsi", {}),
     }
     if not kel:
-        return {**dasar, "frames": []}
+        return {"dasar": dasar, "bingkai": []}
 
-    sekarang = (sekarang or datetime.now(timezone.utc)).replace(minute=0, second=0, microsecond=0)
-    jam0 = int(sekarang.timestamp())
+    diam = par["polutan"][polutan]["diameter_um"]
     if cuaca is None:
         perlu = {_stasiun_wakil(k, stasiun, proj)["uid"] for k in kel}
-        with httpx.Client(timeout=30.0) as c:
-            cuaca = {s["uid"]: meteo.ambil_prakiraan(s["lat"], s["lon"], c) for s in stasiun if s["uid"] in perlu}
-    ge, gn = grid_untuk(kel, langkah_m)
+        cuaca = _cuaca_stasiun(stasiun, perlu, jam0, pakai_simpanan)
+    ge, gn = grid_untuk(kel, langkah_m, par.get("tepi_peta_km", 12.0) * 1000.0)
     lat, lon = proj.ke_derajat(ge, gn)
 
-    def bingkai(nilai: np.ndarray, label: str, extra: dict) -> dict:
-        m = nilai >= ambang_ug
-        return {"label": label, **extra, "maks": round(float(nilai.max()), 1),
-                "grid": [[round(float(a), 5), round(float(b), 5), round(float(v), 1)]
-                         for a, b, v in zip(lat[m], lon[m], nilai[m])]}
-
-    frames = []
+    bingkai = []
     if mode == "24_jam":
         jumlah, n, puncak_all = np.zeros(len(ge)), 0, {}
         for j in range(jam0 - 23 * 3600, jam0 + 3600, 3600):
@@ -196,10 +228,10 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
         if n:
             mulai = datetime.fromtimestamp(jam0 - 23 * 3600, WITA).strftime("%d/%m %H:%M")
             akhir = datetime.fromtimestamp(jam0 + 3600, WITA).strftime("%d/%m %H:%M")
-            frames.append(bingkai(jumlah / n, f"Rata-rata 24 jam {mulai}–{akhir} WITA",
-                                  {"jam_terhitung": n, "puncak_per_kelompok": puncak_all}))
+            bingkai.append((f"Rata-rata 24 jam {mulai}–{akhir} WITA",
+                            {"jam_terhitung": n, "puncak_per_kelompok": puncak_all}, jumlah / n))
     else:
-        for h in (jam_ke_depan if jam_ke_depan is not None else range(7)):
+        for h in jam_ke_depan:
             j = jam0 + int(h) * 3600
             met_j = {u: c[j] for u, c in cuaca.items() if j in c}
             if not met_j:
@@ -207,9 +239,83 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
             nilai, puncak = hitung_medan(kel, q_pakai, met_j, stasiun, proj, par, diam, ge, gn)
             tenang = any(m["u10"] < par["angin_tenang_m_s"] for m in met_j.values())
             waktu = datetime.fromtimestamp(j, WITA).strftime("%H:%M")
-            frames.append(bingkai(nilai, ("Sekarang " if h == 0 else f"H+{h} ") + waktu + " WITA",
-                                  {"jam_ke": int(h), "unix": j, "angin_tenang": tenang,
-                                   "angin": {u: {"u10": round(m["u10"], 1), "arah": round(m["arah"])}
-                                             for u, m in met_j.items()},
-                                   "puncak_per_kelompok": puncak}))
-    return {**dasar, "frames": frames}
+            bingkai.append((("Sekarang " if h == 0 else f"H+{h} ") + waktu + " WITA",
+                            {"jam_ke": int(h), "unix": j, "angin_tenang": tenang,
+                             "angin": {u: {"u10": round(m["u10"], 1), "arah": round(m["arah"])} for u, m in met_j.items()},
+                             "puncak_per_kelompok": puncak}, nilai))
+    return {"dasar": dasar, "lat": lat, "lon": lon, "bingkai": bingkai}
+
+
+def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None, sertakan: str = "teridentifikasi",
+                   langkah_m: float = 300.0, ambang_ug: float = 1.0, mode: str = "prakiraan",
+                   hasil: dict | None = None, fitur: list[dict] | None = None,
+                   cuaca: dict[str, dict[int, dict]] | None = None, sekarang: datetime | None = None) -> dict:
+    """Peta per jam (mode "prakiraan") atau rata-rata 24 jam terakhir (mode "24_jam").
+
+    Tanpa data suntikan (pemakaian API), medan kadar disimpan per jam; ambang diterapkan saat
+    membentuk respons, jadi permintaan dengan ambang berbeda memakai hitungan yang sama.
+    """
+    from app.services.dispersi import jalankan
+
+    par = parameter.muat_parameter()
+    pakai_simpanan = hasil is None and fitur is None and cuaca is None and sekarang is None
+    hasil = hasil or jalankan.muat_hasil()
+    if hasil is None:
+        raise ValueError("Belum ada hasil inversi (jalankan scripts/dispersi_inversi.py atau POST /dispersi/v2/inversi)")
+    if polutan not in hasil["polutan"]:
+        raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi")
+    jam_ke_depan = list(jam_ke_depan) if jam_ke_depan is not None else list(range(7))
+    jam0 = int((sekarang or datetime.now(timezone.utc)).replace(minute=0, second=0, microsecond=0).timestamp())
+
+    def hitung():
+        f = fitur if fitur is not None else sumber.muat_geojson(parameter.DATA_DIR / "sumber.geojson")
+        return _hitung_medan_bingkai(polutan, jam_ke_depan, sertakan, langkah_m, mode, hasil, f, cuaca, jam0, par,
+                                     pakai_simpanan)
+
+    if pakai_simpanan:
+        _buang_jam_lain(jam0)
+        kunci = (polutan, mode, sertakan, float(langkah_m), tuple(jam_ke_depan) if mode == "prakiraan" else (),
+                 hasil.get("dibuat"), _sidik_parameter(par), jam0)
+        medan = _MEDAN.get(kunci)
+        if medan is None:
+            with _kunci_untuk(kunci):        # satu hitungan per kunci; peminta lain menunggu hasilnya
+                medan = _MEDAN.get(kunci)
+                if medan is None:
+                    medan = hitung()
+                    _MEDAN[kunci] = medan
+    else:
+        medan = hitung()
+
+    frames = []
+    for label, extra, nilai in medan["bingkai"]:
+        m = nilai >= ambang_ug
+        frames.append({"label": label, **extra, "maks": round(float(nilai.max()), 1),
+                       "grid": [[round(float(a), 5), round(float(b), 5), round(float(v), 1)]
+                                for a, b, v in zip(medan["lat"][m], medan["lon"][m], nilai[m])]})
+    return {**medan["dasar"], "frames": frames}
+
+
+# Kombinasi yang diminta web (bc-enviro-web: jam 0–6, grid 300 m)
+PRAHITUNG_MODE = ("prakiraan", "24_jam")
+PRAHITUNG_SERTAKAN = ("teridentifikasi", "semua")
+
+
+def prahitung(langkah_m: float = 300.0) -> int:
+    """Isi simpanan jam berjalan untuk semua polutan hasil inversi. Hasil: jumlah kombinasi."""
+    from app.services.dispersi import jalankan
+
+    hasil = jalankan.muat_hasil()
+    if hasil is None:
+        return 0
+    n = 0
+    for pol, hp in hasil["polutan"].items():
+        if not hp.get("emisi"):
+            continue
+        for mode in PRAHITUNG_MODE:
+            for sertakan in PRAHITUNG_SERTAKAN:
+                try:
+                    peta_prakiraan(pol, list(range(7)), sertakan, langkah_m, 1.0, mode)
+                    n += 1
+                except Exception as e:      # satu kombinasi gagal (mis. cuaca) tidak menghentikan lainnya
+                    logger.warning(f"[peta] prahitung {pol}/{mode}/{sertakan} gagal: {e}")
+    return n
