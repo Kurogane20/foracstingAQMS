@@ -1,0 +1,126 @@
+"""Endpoint model dispersi v2: laju emisi hasil inversi dan peta kadar absolut.
+
+Endpoint lama (/dispersion/*) tidak diubah. Semua keluaran v2 berlabel
+"indikatif" dan menyertakan status identifikasi tiap sumber, daftar asumsi, dan
+peringatan, sehingga klien tidak bisa membaca angka tanpa konteksnya.
+"""
+import asyncio
+from datetime import date, timedelta
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from app.auth import require_api_key
+from app.services.dispersi import jalankan, parameter, peta
+
+router = APIRouter(prefix="/dispersi/v2", tags=["dispersi v2"], dependencies=[Depends(require_api_key)])
+
+Polutan = Literal["tsp", "pm10", "pm25"]
+
+
+def _hasil_atau_404() -> dict:
+    hasil = jalankan.muat_hasil()
+    if hasil is None:
+        raise HTTPException(status_code=404, detail="Belum ada hasil inversi. Jalankan POST /dispersi/v2/inversi.")
+    return hasil
+
+
+@router.get("/status")
+async def status():
+    """Kesiapan data dan ringkasan hasil inversi terakhir."""
+    d = parameter.DATA_DIR
+    hasil = jalankan.muat_hasil()
+    ringkas = None
+    if hasil:
+        ringkas = {
+            "dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "model_latar": hasil.get("model_latar"),
+            "teridentifikasi": {
+                pol: f"{sum(1 for e in hp.get('emisi', []) if e.get('status') == 'teridentifikasi')}"
+                     f" dari {len(hp.get('emisi', []))}"
+                for pol, hp in hasil["polutan"].items()
+            },
+            "layak_lapor": {pol: (hp.get("kelayakan_lapor") or {}).get("layak", False)
+                            for pol, hp in hasil["polutan"].items()},
+        }
+    return {
+        "peta_sumber": (d / "sumber.geojson").exists(),
+        "hujan_arg": (d / "hujan_per_jam.csv").exists(),
+        "parameter_penimpa": (d / "parameter.json").exists(),
+        "hasil_inversi": ringkas,
+        "asumsi": parameter.ASUMSI,
+    }
+
+
+@router.get("/emisi")
+async def emisi(polutan: Optional[Polutan] = None, sertakan_regional: bool = False):
+    """Laju emisi tiap kelompok sumber (g/s dan kg/jam) beserta status identifikasi dan validasi."""
+    hasil = _hasil_atau_404()
+    pol_list = [polutan] if polutan else list(hasil["polutan"])
+    keluaran = {}
+    for p in pol_list:
+        hp = dict(hasil["polutan"].get(p) or {})
+        if not sertakan_regional:
+            hp.pop("anomali_regional", None)
+        keluaran[p] = hp
+    return {
+        "label": "indikatif",
+        "periode": hasil["periode"], "dibuat": hasil.get("dibuat"),
+        "model_latar": hasil.get("model_latar"), "sumber_angin": hasil.get("sumber_angin"),
+        "sumber_hujan": hasil.get("sumber_hujan"), "asumsi": hasil.get("asumsi"),
+        "kelompok": hasil.get("kelompok"), "stasiun": hasil.get("stasiun"),
+        "cek_data": hasil.get("cek_data"), "polutan": keluaran,
+    }
+
+
+class PetaRequest(BaseModel):
+    polutan: Polutan = "pm25"
+    mode: Literal["prakiraan", "24_jam"] = "prakiraan"
+    jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
+    sertakan: Literal["teridentifikasi", "semua"] = "teridentifikasi"
+    langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
+    ambang_ug: float = Field(default=1.0, ge=0.0)
+
+
+@router.post("/peta")
+async def buat_peta(body: PetaRequest):
+    """Peta kenaikan kadar akibat tambang (µg/m³) untuk jam sekarang s.d. H+6 atau rata-rata 24 jam terakhir."""
+    if any(h < 0 or h > 47 for h in body.jam_ke_depan):
+        raise HTTPException(status_code=422, detail="jam_ke_depan harus 0–47")
+    _hasil_atau_404()
+    try:
+        return await asyncio.to_thread(
+            peta.peta_prakiraan, body.polutan, body.jam_ke_depan, body.sertakan,
+            body.langkah_m, body.ambang_ug, body.mode)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+class InversiRequest(BaseModel):
+    mulai: Optional[date] = None
+    selesai: Optional[date] = None
+    bootstrap: int = Field(default=100, ge=0, le=500)
+
+
+@router.post("/inversi")
+async def jalankan_inversi(body: InversiRequest):
+    """Hitung ulang laju emisi dari data sensor di basis data dan angin ERA5. Berat: beberapa menit.
+
+    Bawaan periode: 92 hari yang berakhir 6 hari lalu (arsip ERA5 tertinggal ±5 hari).
+    """
+    selesai = body.selesai or (date.today() - timedelta(days=6))
+    mulai = body.mulai or (selesai - timedelta(days=91))
+    if mulai >= selesai:
+        raise HTTPException(status_code=422, detail="mulai harus sebelum selesai")
+    try:
+        hasil = await asyncio.to_thread(jalankan.jalankan_dari_db, mulai, selesai, body.bootstrap)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {
+        "periode": hasil["periode"], "dibuat": hasil["dibuat"],
+        "teridentifikasi": {
+            pol: [e["kelompok"] for e in hp.get("emisi", []) if e.get("status") == "teridentifikasi"]
+            for pol, hp in hasil["polutan"].items()
+        },
+        "kelayakan_lapor": {pol: hp.get("kelayakan_lapor") for pol, hp in hasil["polutan"].items()},
+    }
