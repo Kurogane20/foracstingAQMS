@@ -69,3 +69,8 @@ tmp/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ── Data dispersi ─────────────────────────────────────────────
+# Dihasilkan ulang dari file klien (peta sumber, hujan) dan cache cuaca.
+# Data klien tidak masuk repo.
+data/dispersi/
