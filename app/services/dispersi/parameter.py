@@ -1,0 +1,122 @@
+"""Parameter model dispersi v2 beserta dasar nilainya.
+
+Setiap angka yang dipakai model ada di sini, tidak tersebar di kode. Nilai bawaan
+bisa ditimpa file JSON (lihat `muat_parameter`), misalnya saat klien mengirim
+tinggi alat atau hasil uji partikel. Setiap nilai yang masih asumsi dicatat di
+`ASUMSI`, dan daftarnya ikut tercetak di setiap hasil inversi.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+
+DATA_DIR = Path(os.getenv("DISPERSI_DATA_DIR", Path(__file__).resolve().parents[3] / "data" / "dispersi"))
+
+JENIS_SUMBER = ("pit", "jalan_angkut", "cpp_stockpile", "disposal")
+
+BAWAAN: dict = {
+    # ── Polutan: kolom sensor dan diameter wakil (µm) ────────────────────────
+    # Diameter wakil 2,5/10/30 µm: nilai usulan yang disetujui tenaga ahli
+    # (2026-11-13), dipakai sampai klien mengisi distribusi ukuran.
+    "polutan": {
+        "tsp":  {"kolom": "tsp",   "diameter_um": 30.0},
+        "pm10": {"kolom": "pm_10", "diameter_um": 10.0},
+        "pm25": {"kolom": "pm_25", "diameter_um": 2.5},
+    },
+    # ── Per jenis sumber ─────────────────────────────────────────────────────
+    # Densitas: 2.500 kg/m³ tanah penutup/debu jalan, 1.400 kg/m³ batubara
+    # (disetujui tenaga ahli). Tinggi pelepasan 3 m untuk semua sumber
+    # (disetujui tenaga ahli; klien belum mengisi tinggi alat).
+    # sigma_z0: sebaran vertikal awal. Jalan angkut mengikuti panduan EPA Haul
+    # Road Workgroup (2012): puncak plume = 1,7 × tinggi kendaraan, tinggi
+    # pelepasan = 0,5 × puncak plume, σz0 = puncak plume / 2,15. Dengan tinggi
+    # pelepasan 3 m → puncak 6 m → σz0 ≈ 2,8 m. Sumber area lain: σz0 = H/2,15.
+    "jenis": {
+        "pit":           {"densitas_kg_m3": 2500.0, "tinggi_pelepasan_m": 3.0, "sigma_z0_m": 1.4},
+        "jalan_angkut":  {"densitas_kg_m3": 2500.0, "tinggi_pelepasan_m": 3.0, "sigma_z0_m": 2.8},
+        "cpp_stockpile": {"densitas_kg_m3": 1400.0, "tinggi_pelepasan_m": 3.0, "sigma_z0_m": 1.4},
+        "disposal":      {"densitas_kg_m3": 2500.0, "tinggi_pelepasan_m": 3.0, "sigma_z0_m": 1.4},
+    },
+    # Lebar jalan angkut untuk σy0 = (lebar + 6 m) / 2,15 (EPA 2012).
+    "lebar_jalan_m": 30.0,
+    # σy0 sumber titik (crusher), setara volume bersisi ±10 m (10/4,3).
+    "sigma_y0_titik_m": 2.3,
+    # ── Diskretisasi ─────────────────────────────────────────────────────────
+    "ukuran_sel_inversi_m": 50.0,
+    "ukuran_sel_peta_m": 200.0,
+    "spasi_jalan_m": 50.0,
+    "radius_sumber_km": 5.0,        # fitur yang lebih jauh dari semua stasiun tidak dihitung Q-nya
+    "jangkauan_maks_km": 15.0,      # kontribusi elemen di luar jarak ini diabaikan
+    # ── Reseptor ─────────────────────────────────────────────────────────────
+    "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
+    # ── Fisika ───────────────────────────────────────────────────────────────
+    "rumus": "ermak",               # "ermak" (dengan pantulan & deposisi) atau "miring_tanpa_pantulan" (rumus tenaga ahli)
+    "vd_min_m_s": 0.001,            # kecepatan deposisi kering minimum untuk partikel halus
+    # Eksponen profil angin ISC3, daerah terbuka (dipakai juga di deck tim).
+    "eksponen_angin": {"A": 0.07, "B": 0.07, "C": 0.10, "D": 0.15, "E": 0.35, "F": 0.55},
+    "angin_min_m_s": 1.0,           # batas bawah u di tinggi sumber
+    # ── Latar ────────────────────────────────────────────────────────────────
+    # Kadar di semua stasiun naik-turun bersama (korelasi harian PM2.5 antar
+    # stasiun median 0,68 pada Agu–Nov 2026). Model memakai latar tetap per stasiun
+    # ditambah anomali regional per jam yang sama untuk semua stasiun.
+    "latar_regional_per_jam": True,
+    # ── Sumber angin ─────────────────────────────────────────────────────────
+    # "era5": ERA5 di lokasi tiap stasiun. "aqms": angin sensor AQMS untuk stasiun
+    # yang tercantum di koreksi_arah_deg (nilai koreksi orientasi baling-baling,
+    # 0 bila sudah diperiksa benar); stasiun lain tetap ERA5. Pada Okt 2026 arah
+    # angin AQMS antar stasiun berjarak 250–650 m berbeda 70–165°, sehingga
+    # orientasi tiap baling-baling wajib diperiksa sebelum dipakai.
+    "angin": {"sumber": "era5", "tinggi_anemometer_aqms_m": 3.0, "koreksi_arah_deg": {}},
+    # ── Penyaringan jam untuk inversi ────────────────────────────────────────
+    "angin_tenang_m_s": 1.0,        # jam dengan u10 di bawah ini dikeluarkan (praktik model Gaussian EPA)
+    "hujan_mm_per_jam": 0.5,        # jam ini atau jam sebelumnya ≥ nilai ini → dikeluarkan
+    "jam_dikecualikan_lokal": [12], # peledakan 12.00–13.00 WITA (data klien 5.4)
+    "utc_offset_jam": 8,            # WITA
+    "min_kelengkapan_jam": 0.5,     # porsi menit valid minimum agar rata-rata per jam dipakai
+    # ── Inversi dan diagnosis ────────────────────────────────────────────────
+    "bootstrap_ulangan": 100,
+    "min_jam_hilir": 100,           # Q dengan jam hilir angin lebih sedikit ditandai tidak teridentifikasi
+    "ambang_hilir_relatif": 0.01,   # jam dihitung "hilir" bila a ≥ 1% dari a maksimum kelompok
+    "korelasi_kolom_maks": 0.95,    # kolom A yang hampir kolinear → Q tidak bisa dipisahkan
+    "ci_relatif_maks": 1.0,         # lebar CI95 / Q di atas ini → tidak teridentifikasi
+    # ── Validasi ─────────────────────────────────────────────────────────────
+    "porsi_latih": 2.0 / 3.0,       # uji tahan-waktu: 2/3 awal untuk menghitung, 1/3 akhir untuk menguji
+    "persentil_latar_tahan_stasiun": 10,
+    # Kriteria kinerja model dispersi untuk eksperimen lapangan (Chang & Hanna,
+    # 2004). Ambang NMSE perlu dicek ulang ke naskah asli sebelum dikutip.
+    "kriteria": {"fac2_min": 0.5, "fb_abs_maks": 0.3, "nmse_maks": 1.5},
+}
+
+# Nilai yang masih asumsi. Dicetak di setiap hasil supaya tidak terbaca sebagai fakta.
+ASUMSI: dict = {
+    "polutan.*.diameter_um": "nilai usulan disetujui tenaga ahli; menunggu distribusi ukuran dari klien (butir 3.1)",
+    "jenis.*.densitas_kg_m3": "nilai usulan disetujui tenaga ahli; menunggu isian klien (butir 3.1)",
+    "jenis.*.tinggi_pelepasan_m": "nilai usulan disetujui tenaga ahli; menunggu tinggi alat dari klien (butir 2.1–2.4)",
+    "lebar_jalan_m": "asumsi umum jalan angkut tambang; belum dikonfirmasi klien",
+    "tinggi_sensor_m": "asumsi; tinggi pasang AQMS belum terdokumentasi",
+}
+
+
+def _gabung(dasar: dict, timpa: dict) -> dict:
+    hasil = copy.deepcopy(dasar)
+    for k, v in timpa.items():
+        if isinstance(v, dict) and isinstance(hasil.get(k), dict):
+            hasil[k] = _gabung(hasil[k], v)
+        else:
+            hasil[k] = v
+    return hasil
+
+
+def muat_parameter(path: str | os.PathLike | None = None) -> dict:
+    """Parameter bawaan, ditimpa isi `path` atau DATA_DIR/parameter.json bila ada.
+
+    File penimpa cukup memuat kunci yang berubah, misalnya
+    {"jenis": {"jalan_angkut": {"tinggi_pelepasan_m": 4.2}}}.
+    """
+    p = Path(path) if path else DATA_DIR / "parameter.json"
+    if p.exists():
+        with open(p, encoding="utf-8") as fh:
+            return _gabung(BAWAAN, json.load(fh))
+    return copy.deepcopy(BAWAAN)

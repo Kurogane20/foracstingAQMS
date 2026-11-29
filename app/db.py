@@ -313,6 +313,35 @@ def get_hourly_tsp(uid: str, hours: int = 24) -> dict[int, float]:
         conn.close()
 
 
+def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
+    """Rata-rata per jam PM2.5, PM10, dan TSP untuk model dispersi v2.
+
+    Baris dengan TSP ≤ 0 dianggap tidak valid (sensor mengirim nol saat gagal ukur).
+    Returns {unix_jam: {"pm25", "pm10", "tsp", "n"}}; `n` = jumlah baris valid,
+    dipakai pemanggil untuk menyaring jam yang kurang lengkap.
+    """
+    conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT FLOOR(datetime_unix / 3600) * 3600 AS hour_start, COUNT(*),
+                   AVG(pm_25), AVG(pm_10), AVG(tsp)
+            FROM t_loggers
+            WHERE uid = %s AND tsp > 0 AND deleted_at IS NULL
+              AND datetime_unix >= %s AND datetime_unix < %s
+            GROUP BY hour_start
+            """,
+            (uid, int(start_unix), int(end_unix)),
+        )
+        return {
+            int(h): {"n": int(n), "pm25": float(p25 or 0), "pm10": float(p10 or 0), "tsp": float(t or 0)}
+            for h, n, p25, p10, t in cursor.fetchall()
+        }
+    finally:
+        conn.close()
+
+
 def _ensure_emission_sources_table(cursor) -> None:
     cursor.execute(
         """
