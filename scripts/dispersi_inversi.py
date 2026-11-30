@@ -1,8 +1,12 @@
-"""Jalankan inversi laju emisi v2 secara luring dari ekspor data AQMS per menit.
+"""Jalankan inversi laju emisi v2 secara luring dari ekspor data AQMS per menit atau dari basis data.
 
 Pemakaian:
     python scripts/dispersi_inversi.py --csv-dir ~/Documents/aqms-138-export-20261103/csv \
         --mulai 2026-08-04 --selesai 2026-11-03
+    python scripts/dispersi_inversi.py --dari-db --mulai 2026-08-24 --selesai 2026-11-22 \
+        --keluar data/dispersi/hasil_inversi_baru.json
+
+Baris estimasi (sumber_data = 'estimasi') dan periode simulasi logger (dispersi.mutu_data) tidak dipakai.
 
 Masukan yang harus sudah ada (lihat skrip impor):
     data/dispersi/sumber.geojson     peta sumber klien
@@ -30,7 +34,9 @@ from app.services.dispersi.ekspor_csv import per_jam_dari_csv  # noqa: E402
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--csv-dir", required=True)
+    sumber_data = ap.add_mutually_exclusive_group(required=True)
+    sumber_data.add_argument("--csv-dir", help="folder ekspor per menit <uid>.csv")
+    sumber_data.add_argument("--dari-db", action="store_true", help="baca t_loggers dari basis data sensor (.env)")
     ap.add_argument("--mulai", default="2026-08-04")
     ap.add_argument("--selesai", default="2026-11-03")
     ap.add_argument("--sumber", default=str(parameter.DATA_DIR / "sumber.geojson"))
@@ -49,12 +55,16 @@ def main() -> None:
 
     # ── Data AQMS per jam ─────────────────────────────────────────────────────
     obs: dict = {}
-    for st in sumber.STASIUN:
-        p = Path(a.csv_dir) / f"{st['uid']}.csv"
-        if not p.exists():
-            continue
-        semua = per_jam_dari_csv(p, parameter.DATA_DIR / "cache_aqms" / f"{st['uid']}.json", par["min_kelengkapan_jam"])
-        obs[st["uid"]] = {j: v for j, v in semua.items() if t0u <= j < t1u}
+    if a.dari_db:
+        obs = jalankan.obs_dari_db(mulai, selesai, par)
+    else:
+        for st in sumber.STASIUN:
+            p = Path(a.csv_dir) / f"{st['uid']}.csv"
+            if not p.exists():
+                continue
+            semua = per_jam_dari_csv(p, parameter.DATA_DIR / "cache_aqms" / f"{st['uid']}.json",
+                                     par["min_kelengkapan_jam"])
+            obs[st["uid"]] = {j: v for j, v in semua.items() if t0u <= j < t1u}
     stasiun = [s for s in sumber.STASIUN if obs.get(s["uid"])]
     print(f"Stasiun berdata: {len(stasiun)} | jam per stasiun: " +
           ", ".join(f"{s['nama']} {len(obs[s['uid']])}" for s in stasiun))
@@ -91,6 +101,12 @@ def main() -> None:
             reg = f" + regional {k['regional_rata']}" if k.get("regional_rata") is not None else ""
             print(f"  kontribusi {uid}: ukur {k['rata_ukur']} = latar {k['latar']}{reg} + tambang {k['tambang_total']}")
 
+    hasil["sumber_data_sensor"] = ("basis data" if a.dari_db else f"ekspor CSV {a.csv_dir}") + " (tanpa baris estimasi)"
+    for pol, hp in hasil["polutan"].items():
+        if "kelayakan_lapor" in hp:
+            kl = hp["kelayakan_lapor"]
+            print(f"  kelayakan lapor {pol}: {'LAYAK' if kl['layak'] else 'tidak layak'}"
+                  f"{' — ' + '; '.join(kl['alasan']) if kl['alasan'] else ''}")
     out = Path(a.keluar)
     jalankan.simpan(hasil, out)
     print(f"\nCek data: {json.dumps(hasil['cek_data'], ensure_ascii=False)}")

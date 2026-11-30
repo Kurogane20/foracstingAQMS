@@ -10,8 +10,8 @@ Bila peta pola bermakna, sisa naik bersama pola. Pembanding:
     arah sebaran, versi terbalik harus lebih buruk.
 
 Data sensor dari basis data (replica) TANPA baris estimasi (sumber_data = 'estimasi') dan tanpa
-periode yang diketahui bukan hasil ukur (AQI06B sejak 26 Okt 2026: nilai acak; PM AQI02B/03B/02L
-= TSP × faktor acak sejak Mei 2026). Angin ERA5.
+periode yang diketahui bukan hasil ukur (dispersi.mutu_data.DIKECUALIKAN: simulasi logger AQI06B dan
+AQI05S, PM AQI02B/03B/02L = TSP × faktor acak). Angin ERA5.
 
     python scripts/dispersi_uji_pola.py --mulai 2026-08-04 --selesai 2026-11-03 --polutan tsp
 """
@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -28,51 +28,7 @@ from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.dispersi import inversi, jalankan, meteo, parameter, peta, sumber  # noqa: E402
-
-# Periode yang diketahui bukan hasil ukur: (uid, mulai, selesai atau None, polutan atau None = semua)
-DIKECUALIKAN = [
-    ("AQI06B", date(2026, 10, 26), None, None),     # semua parameter acak sejak 26 Okt 2026
-    # PM = TSP × faktor acak sejak Mei 2026 (bukan ukur); TSP-nya tetap dipakai
-    *[(u, date(2026, 5, 1), None, p) for u in ("AQI02B", "AQI03B", "AQI02L") for p in ("pm10", "pm25")],
-]
-
-
-def _unix(d: date) -> int:
-    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
-
-
-def ambil_obs(uid: str, t0: int, t1: int) -> dict[int, dict]:
-    """Rata-rata per jam tanpa baris estimasi (bandingkan app.db.get_hourly_pm)."""
-    import mysql.connector
-    from app.config import SENSOR_DB_CONFIG
-
-    conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT FLOOR(datetime_unix / 3600) * 3600, COUNT(*), AVG(pm_25), AVG(pm_10), AVG(tsp)
-            FROM t_loggers
-            WHERE uid = %s AND tsp > 0 AND deleted_at IS NULL
-              AND (sumber_data IS NULL OR sumber_data <> 'estimasi')
-              AND datetime_unix >= %s AND datetime_unix < %s
-            GROUP BY 1
-            """, (uid, t0, t1))
-        return {int(h): {"n": int(n), "pm25": float(a or 0), "pm10": float(b or 0), "tsp": float(c or 0)}
-                for h, n, a, b, c in cur.fetchall()}
-    finally:
-        conn.close()
-
-
-def kecualikan(obs: dict, uid: str, polutan: str) -> dict:
-    for u, mulai, selesai, pol in DIKECUALIKAN:
-        if u != uid or (pol and pol != polutan):
-            continue
-        a, b = _unix(mulai), _unix(selesai) if selesai else 10**12
-        obs = {j: v for j, v in obs.items() if not (a <= j < b)}
-    return obs
-
+from app.services.dispersi import inversi, jalankan, meteo, mutu_data, parameter, peta, sumber  # noqa: E402
 
 def ukuran(pola: np.ndarray, sisa: np.ndarray, st: np.ndarray, hari: np.ndarray, n_boot: int, rng) -> dict:
     """Korelasi Spearman dan selisih rata-rata sisa (pola ≥ P90 stasiun dikurangi pola ≤ median stasiun)."""
@@ -120,13 +76,7 @@ def main() -> None:
     mulai, selesai = date.fromisoformat(a.mulai), date.fromisoformat(a.selesai)
     pol = a.polutan
     par = parameter.muat_parameter()
-    t0, t1 = _unix(mulai), _unix(selesai) + 86400
-
-    obs = {}
-    for s in sumber.STASIUN:
-        o = jalankan.saring_kelengkapan(kecualikan(ambil_obs(s["uid"], t0, t1), s["uid"], pol), par["min_kelengkapan_jam"])
-        if o:
-            obs[s["uid"]] = o
+    obs, dikecualikan = mutu_data.saring(jalankan.obs_dari_db(mulai, selesai, par))
     stasiun = [s for s in sumber.STASIUN if s["uid"] in obs]
     met = {s["uid"]: meteo.ambil_era5(s["lat"], s["lon"], mulai, selesai, parameter.DATA_DIR / "cache_era5")
            for s in stasiun}
@@ -158,7 +108,7 @@ def main() -> None:
 
     rng = np.random.default_rng(0)
     hasil = {"periode": {"mulai": a.mulai, "selesai": a.selesai}, "polutan": pol, "baris": int(len(sis.c)),
-             "stasiun": [s["uid"] for s in stasiun], "dikecualikan": [list(map(str, d)) for d in DIKECUALIKAN],
+             "stasiun": [s["uid"] for s in stasiun], "dikecualikan": dikecualikan,
              "varian": {}}
     for nama, sis_, par_ in (("bobot Katestone", sis, par), ("luas sama", sis, par_luas),
                              ("angin dibalik (Katestone)", sis_balik, par)):

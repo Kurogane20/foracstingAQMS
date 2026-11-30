@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.services.dispersi import inversi, meteo, parameter, sumber, validasi
+from app.services.dispersi import inversi, meteo, mutu_data, parameter, sumber, validasi
 
 PROYEKSI = sumber.Proyeksi(2.15, 117.45)   # titik acuan di tengah wilayah tambang Berau
 
@@ -61,8 +61,15 @@ def _bulat(x, n=3):
 def jalankan_inversi(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list[dict], par: dict,
                      mulai: date, selesai: date, polutan: list[str] | None = None,
                      n_boot: int | None = None, log=print) -> dict:
-    """Inversi semua polutan + diagnosis + validasi. Hasilnya siap disimpan sebagai JSON."""
+    """Inversi semua polutan + diagnosis + validasi. Hasilnya siap disimpan sebagai JSON.
+
+    `obs` disaring dulu dari periode yang diketahui bukan hasil ukur (mutu_data.DIKECUALIKAN);
+    baris estimasi sudah dibuang pembaca data sebelum rata-rata per jam."""
     polutan = polutan or list(par["polutan"])
+    obs, dikecualikan = mutu_data.saring(obs)
+    stasiun = [s for s in stasiun if s["uid"] in obs]
+    for d in dikecualikan:
+        log(f"Dikecualikan {d['uid']} {d['polutan']}: {d['jam']} jam ({d['alasan']})")
     n_boot = par["bootstrap_ulangan"] if n_boot is None else n_boot
     regional = bool(par.get("latar_regional_per_jam"))
     cek_angin = bandingkan_angin(obs, met)
@@ -82,7 +89,8 @@ def jalankan_inversi(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fit
         "kelompok": [{"kunci": k.kunci, "wilayah": k.wilayah, "jenis": k.jenis, "fitur": k.fitur, "luas_ha": k.luas_ha,
                       "panjang_km": k.panjang_km, "titik": k.titik, "jarak_min_km": k.jarak_min_km,
                       "elemen": int(len(k.bobot))} for k in kel],
-        "cek_data": {"duplikasi_pm": cek_duplikasi_pm(obs), "angin_aqms_vs_era5": cek_angin},
+        "cek_data": {"duplikasi_pm": cek_duplikasi_pm(obs), "angin_aqms_vs_era5": cek_angin,
+                     "baris_estimasi": "dibuang", "dikecualikan": dikecualikan},
         "polutan": {},
     }
     for pol in polutan:
@@ -170,11 +178,11 @@ def muat_hasil(path: Path | None = None) -> dict | None:
         return json.load(fh)
 
 
-def jalankan_dari_db(mulai: date, selesai: date, n_boot: int | None = None) -> dict:
-    """Untuk endpoint API: data PM dari basis data sensor, angin dari ERA5."""
+def obs_dari_db(mulai: date, selesai: date, par: dict) -> dict[str, dict[int, dict]]:
+    """Rata-rata per jam tiap stasiun dari basis data sensor (tanpa baris estimasi), jam yang
+    kurang lengkap dibuang. Periode simulasi BELUM disaring (itu di jalankan_inversi)."""
     from app.db import get_hourly_pm
 
-    par = parameter.muat_parameter()
     t0 = int(datetime(mulai.year, mulai.month, mulai.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(selesai.year, selesai.month, selesai.day, tzinfo=timezone.utc).timestamp()) + 86400
     obs = {}
@@ -182,6 +190,15 @@ def jalankan_dari_db(mulai: date, selesai: date, n_boot: int | None = None) -> d
         o = saring_kelengkapan(get_hourly_pm(s["uid"], t0, t1), par["min_kelengkapan_jam"])
         if o:
             obs[s["uid"]] = o
+    return obs
+
+
+def jalankan_dari_db(mulai: date, selesai: date, n_boot: int | None = None, keluar: Path | None = None,
+                     log=lambda *_: None) -> dict:
+    """Data PM dari basis data sensor, angin dari ERA5. Disimpan ke `keluar`
+    (bawaan DATA_DIR/hasil_inversi.json, yang dibaca peta)."""
+    par = parameter.muat_parameter()
+    obs = obs_dari_db(mulai, selesai, par)
     stasiun = [s for s in sumber.STASIUN if s["uid"] in obs]
     if not stasiun:
         raise ValueError("Tidak ada data PM di periode ini")
@@ -192,6 +209,7 @@ def jalankan_dari_db(mulai: date, selesai: date, n_boot: int | None = None) -> d
     if not path_sumber.exists():
         raise ValueError("Peta sumber belum diimpor (scripts/dispersi_impor_sumber.py)")
     hasil = jalankan_inversi(stasiun, obs, met, hujan, sumber.muat_geojson(path_sumber), par, mulai, selesai,
-                             n_boot=n_boot, log=lambda *_: None)
-    simpan(hasil, parameter.DATA_DIR / "hasil_inversi.json")
+                             n_boot=n_boot, log=log)
+    hasil["sumber_data_sensor"] = "basis data (tanpa baris estimasi)"
+    simpan(hasil, Path(keluar) if keluar else parameter.DATA_DIR / "hasil_inversi.json")
     return hasil
