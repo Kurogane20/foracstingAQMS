@@ -55,9 +55,18 @@ BAWAAN: dict = {
     # tepi grid sampai 13 µg/m³); 20 km / 12 km menyisakan ≤ 2,7 µg/m³ di tepi, waktu hitung ±2,8×.
     "jangkauan_peta_km": 20.0,
     "tepi_peta_km": 12.0,
-    # Peta pola sebaran relatif: titik dengan nilai di bawah ini (0–1) tidak dikirim. Sepertiga
+    # Peta pola sebaran relatif: titik dengan nilai di bawah ini tidak dikirim. Sepertiga
     # ambang tampil web (0,01), supaya tepi isopleth punya gradien.
     "ambang_pola": 0.003,
+    # Bobot peta pola per jenis sumber (proporsi emisi, jumlah 1 per polutan). None = tabel
+    # Katestone (2011) di emisi_tipikal.py; isi bila klien mengirim data aktivitas.
+    "porsi_emisi_pola": None,
+    # Cuaca acuan peta pola: nilai 1 = kadar puncak medan pola pada cuaca ini, sehingga peta
+    # antarjam dan antarhari bisa dibandingkan (>1 = penyebaran lebih buruk dari acuan).
+    # Malam mendung, angin 10 m 4 m/s → stabilitas netral D (tabel Turner di fisika.py). Arah
+    # angin diambil yang memberi puncak terbesar dari empat arah mata angin.
+    "cuaca_acuan_pola": {"u10": 4.0, "awan": 100.0, "radiasi": 0.0, "siang": False,
+                         "suhu_k": 300.0, "hujan": 0.0},
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
     # ── Fisika ───────────────────────────────────────────────────────────────
@@ -105,6 +114,8 @@ ASUMSI: dict = {
     "jenis.*.tinggi_pelepasan_m": "nilai usulan disetujui tenaga ahli; menunggu tinggi alat dari klien (butir 2.1–2.4)",
     "lebar_jalan_m": "asumsi umum jalan angkut tambang; belum dikonfirmasi klien",
     "tinggi_sensor_m": "asumsi; tinggi pasang AQMS belum terdokumentasi",
+    "porsi_emisi_pola": "bobot peta pola dari inventaris tambang batubara NSW (Katestone 2011); pemetaan "
+                        "kegiatan ke jenis sumber asumsi; menunggu data aktivitas klien (butir 5.2, 5.5)",
 }
 
 
