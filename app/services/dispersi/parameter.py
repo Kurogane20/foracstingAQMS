@@ -49,6 +49,12 @@ BAWAAN: dict = {
     "spasi_jalan_m": 50.0,
     "radius_sumber_km": 5.0,        # fitur yang lebih jauh dari semua stasiun tidak dihitung Q-nya
     "jangkauan_maks_km": 15.0,      # kontribusi elemen di luar jarak ini diabaikan
+    # Peta: sumbangan tiap kelompok dihitung untuk titik grid dalam jangkauan_peta_km dari kotak
+    # kelompoknya; grid melebar tepi_peta_km dari elemen terluar. Uji 30 Nov 2026 (TSP, semua
+    # sumber, rata-rata 24 jam): 10 km / 3 km memotong ekor 1–10 µg/m³ menjadi tepi lurus (kadar di
+    # tepi grid sampai 13 µg/m³); 20 km / 12 km menyisakan ≤ 2,7 µg/m³ di tepi, waktu hitung ±2,8×.
+    "jangkauan_peta_km": 20.0,
+    "tepi_peta_km": 12.0,
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
     # ── Fisika ───────────────────────────────────────────────────────────────
