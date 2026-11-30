@@ -1,7 +1,7 @@
 import threading
 import numpy as np
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 
 from app.config import FEATURE_COLS
@@ -201,8 +201,10 @@ def test_check_and_auto_retrain_triggers_thread_on_drift():
     started_threads = []
     def capture_start(self):
         started_threads.append(self)
+    lama = {"status": "ready", "last_trained_at": datetime(2026, 11, 1, 0, 0)}
     with patch("app.services.accuracy.detect_drift", return_value=high_ratio), \
          patch("app.services.accuracy.update_drift_metadata"), \
+         patch("app.services.accuracy.get_metadata", return_value=lama), \
          patch("app.services.accuracy.upsert_metadata") as mock_upsert, \
          patch.object(threading.Thread, "start", capture_start):
         result = check_and_auto_retrain(UID)
@@ -220,3 +222,53 @@ def test_check_and_auto_retrain_no_trigger_below_threshold():
         result = check_and_auto_retrain(UID)
     assert result is False
     mock_upsert.assert_not_called()
+
+
+def _cek_drift_dengan_meta(meta, sekarang):
+    from app.services.accuracy import check_and_auto_retrain, DRIFT_THRESHOLD
+    started = []
+    with patch("app.services.accuracy.detect_drift", return_value=DRIFT_THRESHOLD + 0.5), \
+         patch("app.services.accuracy.update_drift_metadata") as mock_drift, \
+         patch("app.services.accuracy.get_metadata", return_value=meta), \
+         patch("app.services.accuracy.upsert_metadata") as mock_upsert, \
+         patch.object(threading.Thread, "start", lambda self: started.append(self)):
+        hasil = check_and_auto_retrain(UID, sekarang=sekarang)
+    mock_drift.assert_called_once()          # skor drift tetap disimpan
+    return hasil, started, mock_upsert
+
+
+def test_check_and_auto_retrain_ditunda_bila_baru_dilatih():
+    from app.services.accuracy import DRIFT_JEDA_JAM
+    sekarang = datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc)
+    baru = {"status": "ready", "last_trained_at": datetime(2026, 11, 30, 10, 55) - timedelta(hours=DRIFT_JEDA_JAM - 1)}
+    hasil, started, mock_upsert = _cek_drift_dengan_meta(baru, sekarang)
+    assert hasil is False and not started
+    mock_upsert.assert_not_called()
+
+    lewat = {"status": "ready", "last_trained_at": datetime(2026, 11, 30, 10, 55) - timedelta(hours=DRIFT_JEDA_JAM + 1)}
+    hasil, started, _ = _cek_drift_dengan_meta(lewat, sekarang)
+    assert hasil is True and len(started) == 1
+
+
+def test_check_and_auto_retrain_dilewati_saat_sedang_dilatih():
+    sekarang = datetime(2026, 11, 30, 10, 55, tzinfo=timezone.utc)
+    for status in ("training", "tuning"):
+        hasil, started, mock_upsert = _cek_drift_dengan_meta({"status": status, "last_trained_at": None}, sekarang)
+        assert hasil is False and not started
+        mock_upsert.assert_not_called()
+
+
+def test_semua_status_yang_ditulis_ada_di_enum_skema_dan_migrasi():
+    """MySQL STRICT menolak nilai di luar ENUM ("1265 Data truncated for column 'status'")."""
+    import re
+    from pathlib import Path
+    akar = Path(__file__).resolve().parents[1]
+    dipakai = set()
+    for f in (akar / "app").rglob("*.py"):
+        dipakai |= set(re.findall(r'upsert_metadata\([^)]*?status="([a-z_]+)"', f.read_text(), flags=re.S))
+    enum = re.search(r"status\s+ENUM\(([^)]*)\)", (akar / "scripts" / "init_db.py").read_text()).group(1)
+    skema = set(re.findall(r"'([a-z_]+)'", enum))
+    from migrations.add_status_tuning_drifted import NILAI
+    assert {"ready", "training", "tuning", "drifted", "error", "untrained"} <= dipakai | {"untrained"}
+    assert dipakai <= skema, dipakai - skema
+    assert dipakai <= set(NILAI) and set(NILAI) == skema
