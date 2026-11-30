@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
-from app.services.dispersi import jalankan, parameter, peta
+from app.services.dispersi import jalankan, lapisan, parameter, peta
 
 router = APIRouter(prefix="/dispersi/v2", tags=["dispersi v2"], dependencies=[Depends(require_api_key)])
 
@@ -85,6 +85,25 @@ class PetaRequest(BaseModel):
     # False: jawab 202 bila peta jam ini belum dihitung (hitungan dimulai di latar) daripada menunggu
     # ±60 dtk. Web memakai False dan mencoba lagi.
     tunggu: bool = True
+
+
+@router.get("/sumber")
+async def peta_sumber():
+    """Peta sumber debu klien (GeoJSON, disederhanakan ±3 m) dengan kelompok inversi, status
+    identifikasi tiap polutan (tanpa laju emisi), dan kedalaman pit dari kontur bila sudah diimpor."""
+    try:
+        return await asyncio.to_thread(lapisan.peta_sumber)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/kontur")
+async def kontur_pit():
+    """Kontur pit ringkas untuk tampilan (GeoJSON, satu MultiLineString per elevasi)."""
+    try:
+        return await asyncio.to_thread(lapisan.kontur)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.post("/peta")
