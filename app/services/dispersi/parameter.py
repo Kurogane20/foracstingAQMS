@@ -55,6 +55,9 @@ BAWAAN: dict = {
     # tepi grid sampai 13 µg/m³); 20 km / 12 km menyisakan ≤ 2,7 µg/m³ di tepi, waktu hitung ±2,8×.
     "jangkauan_peta_km": 20.0,
     "tepi_peta_km": 12.0,
+    # Peta pola sebaran relatif: titik dengan nilai di bawah ini (0–1) tidak dikirim. Sepertiga
+    # ambang tampil web (0,01), supaya tepi isopleth punya gradien.
+    "ambang_pola": 0.003,
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
     # ── Fisika ───────────────────────────────────────────────────────────────

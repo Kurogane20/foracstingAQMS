@@ -77,17 +77,23 @@ class PetaRequest(BaseModel):
     polutan: Polutan = "pm25"
     mode: Literal["prakiraan", "24_jam"] = "prakiraan"
     jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
-    sertakan: Literal["teridentifikasi", "semua"] = "teridentifikasi"
+    # "pola": pola sebaran relatif 0–1 tanpa hasil inversi. "semua" = nama lama, diperlakukan sebagai "pola".
+    sertakan: Literal["teridentifikasi", "pola", "semua"] = "teridentifikasi"
     langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
     ambang_ug: float = Field(default=1.0, ge=0.0)
 
 
 @router.post("/peta")
 async def buat_peta(body: PetaRequest):
-    """Peta kenaikan kadar akibat tambang (µg/m³) untuk jam sekarang s.d. H+6 atau rata-rata 24 jam terakhir."""
+    """Peta untuk jam sekarang s.d. H+6 atau rata-rata 24 jam terakhir.
+
+    sertakan="teridentifikasi": kenaikan kadar akibat tambang (µg/m³) dari hasil inversi.
+    sertakan="pola": pola sebaran relatif 0–1 (bukan kadar), tidak memakai hasil inversi.
+    """
     if any(h < 0 or h > 47 for h in body.jam_ke_depan):
         raise HTTPException(status_code=422, detail="jam_ke_depan harus 0–47")
-    _hasil_atau_404()
+    if body.sertakan == "teridentifikasi":
+        _hasil_atau_404()
     try:
         return await asyncio.to_thread(
             peta.peta_prakiraan, body.polutan, body.jam_ke_depan, body.sertakan,

@@ -64,9 +64,11 @@ def test_q_tidak_teridentifikasi_tidak_dipetakan_kecuali_diminta():
     kosong = peta.peta_prakiraan("pm25", [0], hasil=_hasil(status="tidak_teridentifikasi"), fitur=fitur,
                                  cuaca=_cuaca(), sekarang=SEKARANG)
     assert kosong["frames"] == [] and any("kosong" in w for w in kosong["peringatan"])
-    semua = peta.peta_prakiraan("pm25", [0], sertakan="semua", hasil=_hasil(status="tidak_teridentifikasi"),
-                                fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
-    assert semua["frames"] and any("TIDAK teridentifikasi" in w for w in semua["peringatan"])
+    pola = peta.peta_prakiraan("pm25", [0], sertakan="pola", hasil=_hasil(status="tidak_teridentifikasi"),
+                               fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
+    assert pola["frames"] and pola["label"] == "pola" and pola["satuan"] == "relatif (0–1)"
+    assert pola["frames"][0]["maks"] == 1.0 and all(v <= 1.0 for _, _, v in pola["frames"][0]["grid"])
+    assert any("bukan kadar" in w for w in pola["peringatan"])
 
 
 def test_mode_24_jam_rata_rata():
@@ -128,9 +130,9 @@ def test_peta_kosong_bila_model_belum_lolos_uji_daya_jelas():
     fitur = [_kotak(2.150, 117.455)]
     out = peta.peta_prakiraan("pm25", [0], hasil=_hasil(layak=False), fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
     assert out["frames"] == [] and any("belum lolos uji daya jelas" in w for w in out["peringatan"])
-    ilustrasi = peta.peta_prakiraan("pm25", [0], sertakan="semua", hasil=_hasil(layak=False), fitur=fitur,
-                                    cuaca=_cuaca(), sekarang=SEKARANG)
-    assert ilustrasi["frames"] and any("ilustrasi" in w for w in ilustrasi["peringatan"])
+    pola = peta.peta_prakiraan("pm25", [0], sertakan="pola", hasil=_hasil(layak=False), fitur=fitur,
+                               cuaca=_cuaca(), sekarang=SEKARANG)
+    assert pola["frames"] and any("belum lolos uji daya jelas" in w for w in pola["peringatan"])
 
 
 def test_kelayakan_lapor_regional():
@@ -194,7 +196,8 @@ def test_cuaca_diambil_sekali_per_jam_untuk_pilihan_berbeda(produksi):
 
 
 def test_prahitung_mengisi_semua_kombinasi(produksi):
-    assert peta.prahitung() == 4          # pm25 × (prakiraan, 24_jam) × (teridentifikasi, semua)
+    # pola: 3 polutan × 2 mode (tanpa hasil inversi); teridentifikasi: pm25 (satu-satunya di hasil) × 2 mode
+    assert peta.prahitung() == 8
     n = produksi["hitung"]
     peta.peta_prakiraan("pm25", list(range(7)), "semua", 300.0, 10.0, "prakiraan")
     peta.peta_prakiraan("pm25", list(range(7)), "teridentifikasi", 300.0, 10.0, "24_jam")
@@ -211,3 +214,51 @@ def test_simpanan_jam_lalu_dibuang(produksi):
     peta._MEDAN[("lama", _jam_sekarang() - 3600)] = {}
     peta.peta_prakiraan("pm25", [0], "teridentifikasi", 300.0, 1.0)
     assert peta._MEDAN and all(k[-1] == _jam_sekarang() for k in peta._MEDAN)
+
+
+# ── Peta pola sebaran relatif ───────────────────────────────────────────────
+
+def _cuaca_semua(arah=270.0, u=3.0):
+    m = {"u10": u, "arah": arah, "awan": 50.0, "radiasi": 400.0, "hujan": 0.0, "suhu_k": 300.0, "siang": True}
+    return {s["uid"]: {JAM0 + 3600 * h: dict(m) for h in range(-23, 3)} for s in peta.sumber.STASIUN}
+
+
+def test_pola_tidak_bergantung_q_inversi():
+    fitur = [_kotak(2.150, 117.455)]
+    a = peta.peta_prakiraan("pm25", [0], "pola", hasil=_hasil(q=1.0), fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
+    b = peta.peta_prakiraan("pm25", [0], "pola", hasil=_hasil(q=900.0, status="tidak_teridentifikasi"), fitur=fitur,
+                            cuaca=_cuaca(), sekarang=SEKARANG)
+    assert a["frames"][0]["grid"] == b["frames"][0]["grid"]
+
+
+def test_pola_dinormalkan_terhadap_seluruh_rangkaian():
+    fitur = [_kotak(2.150, 117.455)]
+    cuaca = _cuaca()
+    cuaca["S1"][JAM0 + 3600]["u10"] = 8.0          # angin kencang di H+1 → lebih encer
+    out = peta.peta_prakiraan("pm25", [0, 1], "pola", hasil=_hasil(), fitur=fitur, cuaca=cuaca, sekarang=SEKARANG)
+    maks = [f["maks"] for f in out["frames"]]
+    assert max(maks) == 1.0 and maks[1] < maks[0]
+
+
+def test_pola_tanpa_hasil_inversi(monkeypatch):
+    monkeypatch.setattr(jalankan, "muat_hasil", lambda path=None: None)
+    out = peta.peta_prakiraan("tsp", [0], "pola", fitur=[_kotak(2.150, 117.455)], cuaca=_cuaca_semua(),
+                              sekarang=SEKARANG)
+    assert out["frames"] and out["inversi"] is None and out["ambang_relatif"] > 0
+    with pytest.raises(ValueError):
+        peta.peta_prakiraan("tsp", [0], "teridentifikasi", fitur=[_kotak(2.150, 117.455)], cuaca=_cuaca_semua(),
+                            sekarang=SEKARANG)
+
+
+def test_semua_diperlakukan_sebagai_pola():
+    fitur = [_kotak(2.150, 117.455)]
+    out = peta.peta_prakiraan("pm25", [0], "semua", hasil=_hasil(), fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
+    assert out["sertakan"] == "pola" and out["frames"][0]["maks"] == 1.0
+
+
+def test_endpoint_pola_tanpa_hasil_inversi(klien, monkeypatch):
+    c, _, mod = klien
+    monkeypatch.setattr(mod.peta, "peta_prakiraan", lambda *a, **k: {"frames": [], "argumen": list(a)})
+    assert c.post("/dispersi/v2/peta", json={"sertakan": "teridentifikasi"}).status_code == 404
+    r = c.post("/dispersi/v2/peta", json={"sertakan": "pola"})
+    assert r.status_code == 200 and r.json()["argumen"][2] == "pola"
