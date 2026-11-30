@@ -66,8 +66,8 @@ def test_q_tidak_teridentifikasi_tidak_dipetakan_kecuali_diminta():
     assert kosong["frames"] == [] and any("kosong" in w for w in kosong["peringatan"])
     pola = peta.peta_prakiraan("pm25", [0], sertakan="pola", hasil=_hasil(status="tidak_teridentifikasi"),
                                fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
-    assert pola["frames"] and pola["label"] == "pola" and pola["satuan"] == "relatif (0–1)"
-    assert pola["frames"][0]["maks"] == 1.0 and all(v <= 1.0 for _, _, v in pola["frames"][0]["grid"])
+    assert pola["frames"] and pola["label"] == "pola" and pola["satuan"] == "relatif terhadap cuaca acuan"
+    assert pola["frames"][0]["maks"] > 0 and pola["acuan"]["kelas"] == "D"
     assert any("bukan kadar" in w for w in pola["peringatan"])
 
 
@@ -154,7 +154,7 @@ def _jam_sekarang():
 @pytest.fixture
 def produksi(monkeypatch):
     """Jalur API dengan hasil inversi, peta sumber, dan cuaca palsu; menghitung pemanggilan."""
-    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI):
+    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI, peta._LATAR):
         d.clear()
     j0 = _jam_sekarang()
     m = {"u10": 3.0, "arah": 270.0, "awan": 50.0, "radiasi": 400.0, "hujan": 0.0, "suhu_k": 300.0, "siang": True}
@@ -175,7 +175,9 @@ def produksi(monkeypatch):
     monkeypatch.setattr(peta.meteo, "ambil_prakiraan", cuaca_palsu)
     monkeypatch.setattr(peta, "_hitung_medan_bingkai", hitung)
     yield panggil
-    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI):
+    for t in list(peta._LATAR.values()):
+        t.join(60)
+    for d in (peta._MEDAN, peta._CUACA, peta._KUNCI, peta._LATAR):
         d.clear()
 
 
@@ -231,13 +233,71 @@ def test_pola_tidak_bergantung_q_inversi():
     assert a["frames"][0]["grid"] == b["frames"][0]["grid"]
 
 
-def test_pola_dinormalkan_terhadap_seluruh_rangkaian():
+def _cuaca_per_jam(*jam):
+    """Cuaca S1 untuk H+0, H+1, ... dari daftar dict penimpa."""
+    dasar = {"u10": 3.0, "arah": 270.0, "awan": 50.0, "radiasi": 400.0, "hujan": 0.0, "suhu_k": 300.0, "siang": True}
+    return {"S1": {JAM0 + 3600 * h: {**dasar, **ubah} for h, ubah in enumerate(jam)}}
+
+
+def test_pola_dinormalkan_terhadap_cuaca_acuan():
     fitur = [_kotak(2.150, 117.455)]
-    cuaca = _cuaca()
-    cuaca["S1"][JAM0 + 3600]["u10"] = 8.0          # angin kencang di H+1 → lebih encer
-    out = peta.peta_prakiraan("pm25", [0, 1], "pola", hasil=_hasil(), fitur=fitur, cuaca=cuaca, sekarang=SEKARANG)
+    acuan = {**parameter.BAWAAN["cuaca_acuan_pola"], "arah": 270.0}
+    stabil = {"u10": 1.0, "awan": 10.0, "radiasi": 0.0, "siang": False}       # malam cerah, angin lemah: F
+    kencang = {"u10": 9.0, "radiasi": 800.0, "siang": True}                   # siang berangin kencang
+    out = peta.peta_prakiraan("pm25", [0, 1, 2], "pola", hasil=_hasil(), fitur=fitur,
+                              cuaca=_cuaca_per_jam(acuan, stabil, kencang), sekarang=SEKARANG)
     maks = [f["maks"] for f in out["frames"]]
-    assert max(maks) == 1.0 and maks[1] < maks[0]
+    assert maks[0] == pytest.approx(1.0, abs=0.002)      # cuaca acuan = 1
+    assert maks[1] > 1.0 > maks[2]                        # lebih buruk / lebih baik daripada acuan
+
+
+def test_pola_tidak_bergantung_jam_lain_dalam_rangkaian():
+    fitur = [_kotak(2.150, 117.455)]
+    stabil = {"u10": 1.0, "awan": 10.0, "radiasi": 0.0, "siang": False}
+    sendiri = peta.peta_prakiraan("pm25", [0], "pola", hasil=_hasil(), fitur=fitur,
+                                  cuaca=_cuaca_per_jam({}), sekarang=SEKARANG)["frames"][0]["maks"]
+    berdua = peta.peta_prakiraan("pm25", [0, 1], "pola", hasil=_hasil(), fitur=fitur,
+                                 cuaca=_cuaca_per_jam({}, stabil), sekarang=SEKARANG)["frames"][0]["maks"]
+    assert sendiri == berdua
+
+
+def test_porsi_jenis_dari_tabel_katestone():
+    from app.services.dispersi import emisi_tipikal
+    for pol in ("tsp", "pm10", "pm25"):
+        p = emisi_tipikal.porsi_jenis(pol)
+        assert set(p) == {"jalan_angkut", "disposal", "pit", "cpp_stockpile"}
+        assert sum(p.values()) == pytest.approx(1.0)
+    tsp, pm25 = emisi_tipikal.porsi_jenis("tsp"), emisi_tipikal.porsi_jenis("pm25")
+    assert max(tsp, key=tsp.get) == "jalan_angkut" and max(pm25, key=pm25.get) == "disposal"
+    # TSP: jalan angkut = debu roda 52,4 + grader 0,4 dari 99,8 yang terpetakan
+    assert tsp["jalan_angkut"] == pytest.approx(52.8 / 99.8, abs=1e-4)
+
+
+def test_q_pola_total_per_jenis_mengikuti_porsi_dan_luas():
+    from types import SimpleNamespace as K
+    par = parameter.muat_parameter()
+    kel = [K(kunci="s1:jalan_angkut", jenis="jalan_angkut", luas_ha=0.0, panjang_km=10.0, titik=0),
+           K(kunci="s1:disposal", jenis="disposal", luas_ha=300.0, panjang_km=0.0, titik=0),
+           K(kunci="s2:disposal", jenis="disposal", luas_ha=100.0, panjang_km=0.0, titik=0)]
+    q = peta.q_pola(kel, par, "tsp")
+    porsi = peta.porsi_emisi_pola(par, "tsp")
+    ada = porsi["jalan_angkut"] + porsi["disposal"]       # pit & CPP tidak ada di peta ini
+    total = sum(v["q"] for v in q.values())
+    assert q["s1:jalan_angkut"]["q"] / total == pytest.approx(porsi["jalan_angkut"] / ada)
+    assert q["s1:disposal"]["q"] == pytest.approx(3 * q["s2:disposal"]["q"])   # dalam satu jenis: menurut luas
+    # Penimpa parameter.json
+    par["porsi_emisi_pola"] = {"tsp": {"jalan_angkut": 0.5, "disposal": 0.5}}
+    q2 = peta.q_pola(kel, par, "tsp")
+    assert q2["s1:jalan_angkut"]["q"] == pytest.approx(q2["s1:disposal"]["q"] + q2["s2:disposal"]["q"])
+
+
+def test_puncak_kelompok_24_jam_satu_skala_dengan_peta():
+    fitur = [_kotak(2.150, 117.455)]
+    out = peta.peta_prakiraan("pm25", mode="24_jam", hasil=_hasil(), fitur=fitur, cuaca=_cuaca(),
+                              sekarang=SEKARANG, ambang_ug=0.0)
+    f = out["frames"][0]
+    # Satu kelompok: puncak rata-rata 24 jam kelompok = puncak peta (dulu puncak per jam, lebih besar)
+    assert f["puncak_per_kelompok"]["segmen1:pit"] == pytest.approx(f["maks"], abs=0.1)
 
 
 def test_pola_tanpa_hasil_inversi(monkeypatch):
@@ -253,7 +313,7 @@ def test_pola_tanpa_hasil_inversi(monkeypatch):
 def test_semua_diperlakukan_sebagai_pola():
     fitur = [_kotak(2.150, 117.455)]
     out = peta.peta_prakiraan("pm25", [0], "semua", hasil=_hasil(), fitur=fitur, cuaca=_cuaca(), sekarang=SEKARANG)
-    assert out["sertakan"] == "pola" and out["frames"][0]["maks"] == 1.0
+    assert out["sertakan"] == "pola" and out["frames"][0]["maks"] > 0
 
 
 def test_endpoint_pola_tanpa_hasil_inversi(klien, monkeypatch):
@@ -262,3 +322,34 @@ def test_endpoint_pola_tanpa_hasil_inversi(klien, monkeypatch):
     assert c.post("/dispersi/v2/peta", json={"sertakan": "teridentifikasi"}).status_code == 404
     r = c.post("/dispersi/v2/peta", json={"sertakan": "pola"})
     assert r.status_code == 200 and r.json()["argumen"][2] == "pola"
+
+
+def test_tanpa_tunggu_mulai_latar_lalu_tersedia(produksi):
+    assert peta.peta_atau_hitung_latar("pm25", [0], "pola", 300.0, 0.0, "prakiraan") is None
+    assert peta.peta_atau_hitung_latar("pm25", [0], "pola", 300.0, 0.0, "prakiraan") is None   # tidak dobel
+    for t in list(peta._LATAR.values()):
+        t.join(60)
+    out = peta.peta_atau_hitung_latar("pm25", [0], "pola", 300.0, 0.0, "prakiraan")
+    assert out and out["frames"] and produksi["hitung"] == 1
+
+
+def test_endpoint_tanpa_tunggu_202(klien, monkeypatch):
+    c, d, mod = klien
+    monkeypatch.setattr(mod.peta, "peta_atau_hitung_latar", lambda *a, **k: None)
+    r = c.post("/dispersi/v2/peta", json={"sertakan": "pola", "tunggu": False})
+    assert r.status_code == 202 and r.json()["status"] == "dihitung"
+    monkeypatch.setattr(mod.peta, "peta_atau_hitung_latar", lambda *a, **k: {"frames": [1]})
+    assert c.post("/dispersi/v2/peta", json={"sertakan": "pola", "tunggu": False}).json() == {"frames": [1]}
+
+
+def test_ringkasan_uji_pola_dari_berkas_terbaru(tmp_path, monkeypatch):
+    monkeypatch.setattr(parameter, "DATA_DIR", tmp_path)
+    assert peta.ringkasan_uji_pola("tsp") is None
+    u = {"periode": {"mulai": "2026-08-04", "selesai": "2026-11-03"},
+         "varian": {"bobot Katestone": {"selisih_atas_bawah": -0.72, "ci95": [-29.67, 23.26]}}}
+    (tmp_path / "uji_pola_tsp_2026-08-04_2026-11-03.json").write_text(json.dumps(u))
+    teks = peta.ringkasan_uji_pola("tsp")
+    assert "BELUM terbukti" in teks and "-0,7" in teks and "+23,3" in teks
+    u["varian"]["bobot Katestone"] = {"selisih_atas_bawah": 5.0, "ci95": [1.2, 9.0]}
+    (tmp_path / "uji_pola_tsp_2026-08-04_2026-11-03.json").write_text(json.dumps(u))
+    assert "didukung data" in peta.ringkasan_uji_pola("tsp")

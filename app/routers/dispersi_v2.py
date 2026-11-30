@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
@@ -81,6 +82,9 @@ class PetaRequest(BaseModel):
     sertakan: Literal["teridentifikasi", "pola", "semua"] = "teridentifikasi"
     langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
     ambang_ug: float = Field(default=1.0, ge=0.0)
+    # False: jawab 202 bila peta jam ini belum dihitung (hitungan dimulai di latar) daripada menunggu
+    # ±60 dtk. Web memakai False dan mencoba lagi.
+    tunggu: bool = True
 
 
 @router.post("/peta")
@@ -95,6 +99,13 @@ async def buat_peta(body: PetaRequest):
     if body.sertakan == "teridentifikasi":
         _hasil_atau_404()
     try:
+        if not body.tunggu:
+            hasil = await asyncio.to_thread(peta.peta_atau_hitung_latar, body.polutan, body.jam_ke_depan,
+                                            body.sertakan, body.langkah_m, body.ambang_ug, body.mode)
+            if hasil is None:
+                return JSONResponse(status_code=202, content={
+                    "status": "dihitung", "detail": "Peta sedang dihitung; coba lagi dalam ±1 menit."})
+            return hasil
         return await asyncio.to_thread(
             peta.peta_prakiraan, body.polutan, body.jam_ke_depan, body.sertakan,
             body.langkah_m, body.ambang_ug, body.mode)
