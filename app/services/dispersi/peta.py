@@ -4,9 +4,15 @@ Peta hanya memuat sumbangan tambang. Latar stasiun dan anomali regional tidak
 ditambahkan, karena keduanya tidak punya sebaran ruang yang diketahui di luar
 lokasi stasiun (gaya laporan AERMOD: kenaikan dari sumber yang dimodelkan).
 
-Bawaannya hanya kelompok sumber yang Q-nya teridentifikasi yang dipetakan.
-Pilihan sertakan="semua" ikut memetakan Q yang tidak teridentifikasi; hasilnya
-diberi peringatan dan hanya layak untuk ilustrasi.
+Dua pilihan `sertakan`:
+  - "teridentifikasi": kadar (µg/m³) dari Q hasil inversi, hanya untuk kelompok yang
+    teridentifikasi DAN bila model lolos gerbang kelayakan lapor. Selama gerbang gagal,
+    peta kosong dengan peringatan.
+  - "pola": POLA SEBARAN RELATIF (0–1), bukan kadar. Setiap kelompok sumber diberi laju
+    emisi yang sama per luas permukaan aktif (jalan angkut: panjang × lebar jalan), sehingga
+    peta hanya menunjukkan ke mana debu terbawa angin prakiraan. Hasil inversi tidak dipakai,
+    jadi Q yang tidak terbatasi data (pernah ratusan g/s) tidak bisa lagi menghasilkan angka
+    liar. "semua" (pilihan lama) diperlakukan sama dengan "pola".
 """
 from __future__ import annotations
 
@@ -48,6 +54,22 @@ def pilih_q(hasil: dict, polutan: str, sertakan: str) -> dict[str, dict]:
         if sertakan == "teridentifikasi" and e.get("status") != "teridentifikasi":
             continue
         out[e["kelompok"]] = {"q": float(q), "status": e.get("status"), "ci95_g_s": e.get("ci95_g_s")}
+    return out
+
+
+# Fluks emisi seragam untuk peta pola (g/s per m² permukaan aktif). Nilainya tidak berpengaruh
+# karena medan dinormalkan; dipilih supaya angka mentahnya sebanding dengan kadar nyata.
+FLUKS_POLA = 1e-6
+
+
+def q_pola(kelompok: list[Kelompok], par: dict) -> dict[str, dict]:
+    """Q seragam per luas permukaan aktif untuk peta pola sebaran relatif."""
+    sel = par["ukuran_sel_inversi_m"]
+    out = {}
+    for k in kelompok:
+        luas_m2 = k.luas_ha * 1e4 + k.panjang_km * 1000.0 * par["lebar_jalan_m"] + k.titik * sel * sel
+        if luas_m2 > 0:
+            out[k.kunci] = {"q": luas_m2 * FLUKS_POLA, "status": "pola", "luas_aktif_ha": round(luas_m2 / 1e4, 1)}
     return out
 
 
@@ -118,6 +140,20 @@ def hitung_medan(kelompok: list[Kelompok], q_pakai: dict[str, dict], met_per_uid
         total += c
         puncak[k.kunci] = round(float(c.max()), 1)
     return total, puncak
+
+
+def _peringatan_pola(hasil: dict | None) -> list[str]:
+    w = ["Peta POLA SEBARAN RELATIF, bukan kadar: setiap sumber di peta klien dianggap melepas debu dengan laju "
+         "yang sama per luas permukaan aktif (jalan angkut: panjang × lebar jalan). Hasil inversi tidak dipakai.",
+         "Nilai 1 = titik paling pekat dalam rangkaian peta ini. Warna menunjukkan ke mana debu terbawa angin "
+         "prakiraan, bukan seberapa tinggi kadarnya; tidak bisa dibandingkan dengan baku mutu.",
+         "Hanya sumber dalam radius 5 km dari stasiun AQMS yang dipetakan."]
+    if hasil:
+        n_layak = [pol for pol, hp in hasil.get("polutan", {}).items() if (hp.get("kelayakan_lapor") or {}).get("layak")]
+        if not n_layak:
+            w.append("Peta kadar (µg/m³) belum tersedia: model inversi belum lolos uji daya jelas.")
+    w.append("Parameter tinggi pelepasan dan partikel masih asumsi (lihat 'asumsi').")
+    return w
 
 
 def _peringatan(hasil: dict, polutan: str, q_pakai: dict, sertakan: str) -> list[str]:
@@ -192,16 +228,20 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
     from app.services.dispersi import jalankan
 
     proj = jalankan.PROYEKSI
-    stasiun = hasil["stasiun"]
-    q_pakai = pilih_q(hasil, polutan, sertakan)
-    kel = [k for k in kelompok_peta(fitur, par, stasiun, proj) if k.kunci in q_pakai]
+    pola = sertakan == "pola"
+    stasiun = hasil["stasiun"] if hasil else [{k: s[k] for k in ("uid", "nama", "lat", "lon", "segmen", "site")}
+                                              for s in sumber.STASIUN]
+    semua_kel = kelompok_peta(fitur, par, stasiun, proj)
+    q_pakai = q_pola(semua_kel, par) if pola else pilih_q(hasil, polutan, sertakan)
+    kel = [k for k in semua_kel if k.kunci in q_pakai]
     dasar = {
-        "versi": "dispersi-v2", "label": "indikatif", "polutan": polutan, "satuan": "µg/m³",
-        "mode": mode, "sertakan": sertakan,
-        "inversi": {"dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "model_latar": hasil.get("model_latar")},
+        "versi": "dispersi-v2", "label": "pola" if pola else "indikatif", "polutan": polutan,
+        "satuan": "relatif (0–1)" if pola else "µg/m³", "mode": mode, "sertakan": sertakan,
+        "inversi": ({"dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "model_latar": hasil.get("model_latar")}
+                    if hasil else None),
         "kelompok": [{"kelompok": k, **v} for k, v in q_pakai.items()],
-        "peringatan": _peringatan(hasil, polutan, q_pakai, sertakan),
-        "asumsi": hasil.get("asumsi", {}),
+        "peringatan": _peringatan_pola(hasil) if pola else _peringatan(hasil, polutan, q_pakai, sertakan),
+        "asumsi": (hasil or {}).get("asumsi") or parameter.ASUMSI,
     }
     if not kel:
         return {"dasar": dasar, "bingkai": []}
@@ -243,6 +283,13 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
                             {"jam_ke": int(h), "unix": j, "angin_tenang": tenang,
                              "angin": {u: {"u10": round(m["u10"], 1), "arah": round(m["arah"])} for u, m in met_j.items()},
                              "puncak_per_kelompok": puncak}, nilai))
+    if pola and bingkai:
+        # Normalkan terhadap titik terpekat di SELURUH rangkaian, supaya bingkai H+0..H+6 saling sebanding.
+        gmax = max(float(b[2].max()) for b in bingkai)
+        if gmax > 0:
+            bingkai = [(lab, {**ex, "puncak_per_kelompok": {kk: round(v / gmax, 3)
+                                                           for kk, v in ex["puncak_per_kelompok"].items()}},
+                        nil / gmax) for lab, ex, nil in bingkai]
     return {"dasar": dasar, "lat": lat, "lon": lon, "bingkai": bingkai}
 
 
@@ -258,12 +305,19 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
     from app.services.dispersi import jalankan
 
     par = parameter.muat_parameter()
+    if sertakan == "semua":
+        sertakan = "pola"        # pilihan lama: dulu memetakan Q tak teridentifikasi, kini pola relatif
+    pola = sertakan == "pola"
     pakai_simpanan = hasil is None and fitur is None and cuaca is None and sekarang is None
     hasil = hasil or jalankan.muat_hasil()
-    if hasil is None:
-        raise ValueError("Belum ada hasil inversi (jalankan scripts/dispersi_inversi.py atau POST /dispersi/v2/inversi)")
-    if polutan not in hasil["polutan"]:
-        raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi")
+    if pola:
+        if polutan not in par["polutan"]:
+            raise ValueError(f"Polutan {polutan} tidak dikenal")
+    else:
+        if hasil is None:
+            raise ValueError("Belum ada hasil inversi (jalankan scripts/dispersi_inversi.py atau POST /dispersi/v2/inversi)")
+        if polutan not in hasil["polutan"]:
+            raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi")
     jam_ke_depan = list(jam_ke_depan) if jam_ke_depan is not None else list(range(7))
     jam0 = int((sekarang or datetime.now(timezone.utc)).replace(minute=0, second=0, microsecond=0).timestamp())
 
@@ -275,7 +329,7 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
     if pakai_simpanan:
         _buang_jam_lain(jam0)
         kunci = (polutan, mode, sertakan, float(langkah_m), tuple(jam_ke_depan) if mode == "prakiraan" else (),
-                 hasil.get("dibuat"), _sidik_parameter(par), jam0)
+                 None if pola else hasil.get("dibuat"), _sidik_parameter(par), jam0)
         medan = _MEDAN.get(kunci)
         if medan is None:
             with _kunci_untuk(kunci):        # satu hitungan per kunci; peminta lain menunggu hasilnya
@@ -286,36 +340,41 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
     else:
         medan = hitung()
 
+    # Peta pola memakai ambang relatif sendiri; ambang_ug (µg/m³) tidak bermakna untuk nilai 0–1.
+    ambang = par.get("ambang_pola", 0.003) if pola else ambang_ug
+    desimal = 3 if pola else 1
     frames = []
     for label, extra, nilai in medan["bingkai"]:
-        m = nilai >= ambang_ug
-        frames.append({"label": label, **extra, "maks": round(float(nilai.max()), 1),
-                       "grid": [[round(float(a), 5), round(float(b), 5), round(float(v), 1)]
+        m = nilai >= ambang
+        frames.append({"label": label, **extra, "maks": round(float(nilai.max()), desimal),
+                       "grid": [[round(float(a), 5), round(float(b), 5), round(float(v), desimal)]
                                 for a, b, v in zip(medan["lat"][m], medan["lon"][m], nilai[m])]})
-    return {**medan["dasar"], "frames": frames}
+    keluar = {**medan["dasar"], "frames": frames}
+    if pola:
+        keluar["ambang_relatif"] = ambang
+    return keluar
 
 
 # Kombinasi yang diminta web (bc-enviro-web: jam 0–6, grid 300 m)
 PRAHITUNG_MODE = ("prakiraan", "24_jam")
-PRAHITUNG_SERTAKAN = ("teridentifikasi", "semua")
+PRAHITUNG_SERTAKAN = ("teridentifikasi", "pola")
 
 
 def prahitung(langkah_m: float = 300.0) -> int:
-    """Isi simpanan jam berjalan untuk semua polutan hasil inversi. Hasil: jumlah kombinasi."""
+    """Isi simpanan jam berjalan. Peta kadar untuk polutan hasil inversi; peta pola untuk semua polutan
+    (tidak butuh hasil inversi). Hasil: jumlah kombinasi."""
     from app.services.dispersi import jalankan
 
     hasil = jalankan.muat_hasil()
-    if hasil is None:
-        return 0
+    tugas = [(pol, "pola") for pol in parameter.muat_parameter()["polutan"]]
+    if hasil is not None:
+        tugas += [(pol, "teridentifikasi") for pol, hp in hasil["polutan"].items() if hp.get("emisi")]
     n = 0
-    for pol, hp in hasil["polutan"].items():
-        if not hp.get("emisi"):
-            continue
+    for pol, sertakan in tugas:
         for mode in PRAHITUNG_MODE:
-            for sertakan in PRAHITUNG_SERTAKAN:
-                try:
-                    peta_prakiraan(pol, list(range(7)), sertakan, langkah_m, 1.0, mode)
-                    n += 1
-                except Exception as e:      # satu kombinasi gagal (mis. cuaca) tidak menghentikan lainnya
-                    logger.warning(f"[peta] prahitung {pol}/{mode}/{sertakan} gagal: {e}")
+            try:
+                peta_prakiraan(pol, list(range(7)), sertakan, langkah_m, 1.0, mode)
+                n += 1
+            except Exception as e:      # satu kombinasi gagal (mis. cuaca) tidak menghentikan lainnya
+                logger.warning(f"[peta] prahitung {pol}/{mode}/{sertakan} gagal: {e}")
     return n
