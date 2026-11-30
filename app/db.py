@@ -316,9 +316,12 @@ def get_hourly_tsp(uid: str, hours: int = 24) -> dict[int, float]:
 def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
     """Rata-rata per jam PM2.5, PM10, dan TSP untuk model dispersi v2.
 
-    Baris dengan TSP ≤ 0 dianggap tidak valid (sensor mengirim nol saat gagal ukur).
-    Returns {unix_jam: {"pm25", "pm10", "tsp", "n"}}; `n` = jumlah baris valid,
-    dipakai pemanggil untuk menyaring jam yang kurang lengkap.
+    Baris dengan TSP ≤ 0 dianggap tidak valid (sensor mengirim nol saat gagal ukur). Baris
+    estimasi (sumber_data = 'estimasi', isian server saat logger tidak mengirim) bukan hasil ukur
+    dan tidak dipakai. Periode simulasi logger disaring terpisah (dispersi.mutu_data).
+    Returns {unix_jam: {"pm25", "pm10", "tsp", "n", "n_pm_rumus"}}; `n` = jumlah baris valid,
+    dipakai pemanggil untuk menyaring jam yang kurang lengkap; `n_pm_rumus` = baris yang PM-nya
+    cocok dengan rumus logger PM = TSP × faktor (mutu_data.cocok_rumus_pm).
     """
     conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
     try:
@@ -326,17 +329,20 @@ def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
         cursor.execute(
             """
             SELECT FLOOR(datetime_unix / 3600) * 3600 AS hour_start, COUNT(*),
-                   AVG(pm_25), AVG(pm_10), AVG(tsp)
+                   AVG(pm_25), AVG(pm_10), AVG(tsp),
+                   SUM(pm_10 BETWEEN tsp * 0.299 AND tsp * 0.401 AND pm_25 BETWEEN tsp * 0.099 AND tsp * 0.201)
             FROM t_loggers
             WHERE uid = %s AND tsp > 0 AND deleted_at IS NULL
+              AND (sumber_data IS NULL OR sumber_data <> 'estimasi')
               AND datetime_unix >= %s AND datetime_unix < %s
             GROUP BY hour_start
             """,
             (uid, int(start_unix), int(end_unix)),
         )
         return {
-            int(h): {"n": int(n), "pm25": float(p25 or 0), "pm10": float(p10 or 0), "tsp": float(t or 0)}
-            for h, n, p25, p10, t in cursor.fetchall()
+            int(h): {"n": int(n), "pm25": float(p25 or 0), "pm10": float(p10 or 0), "tsp": float(t or 0),
+                     "n_pm_rumus": int(r or 0)}
+            for h, n, p25, p10, t, r in cursor.fetchall()
         }
     finally:
         conn.close()
