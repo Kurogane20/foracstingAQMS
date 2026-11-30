@@ -11,6 +11,7 @@ from app.db import (
     get_unresolved_predictions,
     update_prediction_actuals,
     get_resolved_predictions,
+    get_metadata,
     upsert_metadata,
     update_drift_metadata,
 )
@@ -19,6 +20,9 @@ logger = logging.getLogger(__name__)
 
 DRIFT_THRESHOLD = 1.5
 DRIFT_WINDOW = 24
+# Setelah dilatih, jendela galat terkini (DRIFT_WINDOW prediksi terakhir) masih berisi prediksi
+# model lama selama ±DRIFT_WINDOW jam. Tanpa jeda, drift tetap tinggi dan retrain terpicu tiap jam.
+DRIFT_JEDA_JAM = DRIFT_WINDOW
 
 
 def fetch_actual_for_step(uid: str, target_time: datetime) -> dict | None:
@@ -164,10 +168,26 @@ def detect_drift(uid: str) -> float | None:
     return round(float(np.mean(recent)) / ref_mae, 4)
 
 
-def check_and_auto_retrain(uid: str) -> bool:
+def check_and_auto_retrain(uid: str, sekarang: datetime | None = None) -> bool:
+    """Simpan skor drift; latih ulang di latar bila skor > DRIFT_THRESHOLD, kecuali model sedang
+    dilatih atau baru dilatih kurang dari DRIFT_JEDA_JAM jam lalu."""
+    sekarang = sekarang or datetime.now(timezone.utc)
     drift_score = detect_drift(uid)
-    update_drift_metadata(uid, drift_score, datetime.now(timezone.utc))
+    update_drift_metadata(uid, drift_score, sekarang)
     if drift_score is not None and drift_score > DRIFT_THRESHOLD:
+        meta = get_metadata(uid) or {}
+        if meta.get("status") in ("training", "tuning"):
+            logger.info(f"[drift] {uid} drift {drift_score} tetapi model sedang dilatih; retrain dilewati")
+            return False
+        dilatih = meta.get("last_trained_at")
+        if dilatih is not None:
+            if dilatih.tzinfo is None:            # disimpan sebagai UTC naif (retrain.py)
+                dilatih = dilatih.replace(tzinfo=timezone.utc)
+            umur_jam = (sekarang - dilatih).total_seconds() / 3600
+            if umur_jam < DRIFT_JEDA_JAM:
+                logger.info(f"[drift] {uid} drift {drift_score} tetapi model baru dilatih {umur_jam:.1f} jam lalu; "
+                            f"retrain ditunda sampai {DRIFT_JEDA_JAM} jam")
+                return False
         upsert_metadata(uid, status="drifted")
         from app.services.retrain import retrain_sensor
         threading.Thread(target=retrain_sensor, args=(uid,), daemon=True).start()

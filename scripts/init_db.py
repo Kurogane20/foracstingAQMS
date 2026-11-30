@@ -48,7 +48,7 @@ def init_db() -> None:
         last_predicted_at DATETIME,
         training_samples  INT,
         mae_score         DOUBLE,
-        status            ENUM('untrained','ready','training','error') DEFAULT 'untrained',
+        status            ENUM('untrained','ready','training','error','tuning','drifted') DEFAULT 'untrained',
         error_message     TEXT,
         lat               DOUBLE NULL,
         lng               DOUBLE NULL,

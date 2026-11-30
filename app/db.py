@@ -94,6 +94,18 @@ def get_model_status() -> list[dict]:
         conn.close()
 
 
+def get_metadata(uid: str) -> dict | None:
+    """Status dan waktu latih terakhir satu sensor (None bila belum ada baris)."""
+    conn = mysql.connector.connect(**RESULT_DB_CONFIG)
+    try:
+        cursor = conn.cursor(dictionary=True)
+        cursor.execute("SELECT status, last_trained_at FROM model_metadata WHERE uid = %s", (uid,))
+        r = cursor.fetchone()
+        return dict(r) if r else None
+    finally:
+        conn.close()
+
+
 def upsert_metadata(
     uid: str,
     status: str,
