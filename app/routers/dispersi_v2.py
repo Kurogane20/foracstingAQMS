@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
-from app.services.dispersi import jalankan, lapisan, parameter, peta
+from app.services.dispersi import inversi_jam, jalankan, lapisan, parameter, peta
 
 router = APIRouter(prefix="/dispersi/v2", tags=["dispersi v2"], dependencies=[Depends(require_api_key)])
 
@@ -24,6 +24,14 @@ def _hasil_atau_404() -> dict:
     hasil = jalankan.muat_hasil()
     if hasil is None:
         raise HTTPException(status_code=404, detail="Belum ada hasil inversi. Jalankan POST /dispersi/v2/inversi.")
+    return hasil
+
+
+def _hasil_jam_atau_404() -> dict:
+    hasil = inversi_jam.muat_hasil()
+    if hasil is None:
+        raise HTTPException(status_code=404,
+                            detail="Belum ada hasil inversi per jam. Jalankan POST /dispersi/v2/inversi-jam.")
     return hasil
 
 
@@ -49,6 +57,10 @@ async def status():
         "hujan_arg": (d / "hujan_per_jam.csv").exists(),
         "parameter_penimpa": (d / "parameter.json").exists(),
         "hasil_inversi": ringkas,
+        "hasil_inversi_jam": (lambda h: None if h is None else {
+            "dibuat": h.get("dibuat"), "periode": h["periode"],
+            "layak_lapor": {pol: (hp.get("kelayakan_lapor") or {}).get("layak", False)
+                            for pol, hp in h["polutan"].items()}})(inversi_jam.muat_hasil()),
         "asumsi": parameter.ASUMSI,
     }
 
@@ -80,7 +92,8 @@ class PetaRequest(BaseModel):
     jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
     # "pola": pola sebaran relatif 0–1 tanpa hasil inversi. "semua" = nama lama, diperlakukan sebagai "pola".
     # "estimasi": kenaikan kadar terkalibrasi dari faktor emisi AP-42 (saat ini hanya TSP).
-    sertakan: Literal["teridentifikasi", "pola", "estimasi", "semua"] = "teridentifikasi"
+    # "inversi_jam": kadar dari Q wakil inversi per jam per segmen (metode tenaga ahli), bila lolos uji.
+    sertakan: Literal["teridentifikasi", "pola", "estimasi", "inversi_jam", "semua"] = "teridentifikasi"
     langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
     ambang_ug: float = Field(default=1.0, ge=0.0)
     # False: jawab 202 bila peta jam ini belum dihitung (hitungan dimulai di latar) daripada menunggu
@@ -115,11 +128,15 @@ async def buat_peta(body: PetaRequest):
     sertakan="pola": pola sebaran relatif 0–1 (bukan kadar), tidak memakai hasil inversi.
     sertakan="estimasi": estimasi kenaikan kadar (µg/m³) dari faktor emisi AP-42 dan data produksi,
     dikalikan faktor kalibrasi terhadap AQMS; hanya polutan yang sudah terkalibrasi (TSP), lainnya 422.
+    sertakan="inversi_jam": kadar dari inversi per jam per segmen (metode tenaga ahli); hanya segmen yang
+    lolos uji stasiun disisihkan, selain itu peta kosong dengan peringatan.
     """
     if any(h < 0 or h > 47 for h in body.jam_ke_depan):
         raise HTTPException(status_code=422, detail="jam_ke_depan harus 0–47")
     if body.sertakan == "teridentifikasi":
         _hasil_atau_404()
+    if body.sertakan == "inversi_jam":
+        _hasil_jam_atau_404()
     try:
         if not body.tunggu:
             hasil = await asyncio.to_thread(peta.peta_atau_hitung_latar, body.polutan, body.jam_ke_depan,
@@ -163,3 +180,29 @@ async def jalankan_inversi(body: InversiRequest):
         },
         "kelayakan_lapor": {pol: hp.get("kelayakan_lapor") for pol, hp in hasil["polutan"].items()},
     }
+
+
+@router.get("/inversi-jam")
+async def hasil_inversi_jam(per_jam: bool = False):
+    """Hasil inversi per jam per segmen (metode tenaga ahli): Q wakil dan sebarannya per kelompok sumber,
+    status tiap segmen, dan uji daya jelas (latar + Q vs latar saja di stasiun yang disisihkan).
+    per_jam=true menyertakan Q tiap jam (besar)."""
+    return inversi_jam.ringkasan(_hasil_jam_atau_404(), per_jam)
+
+
+@router.post("/inversi-jam")
+async def jalankan_inversi_jam(body: InversiRequest):
+    """Hitung ulang inversi per jam per segmen dari basis data sensor dan angin ERA5.
+
+    Bawaan periode sama dengan /inversi: 92 hari yang berakhir 6 hari lalu. Parameter bootstrap diabaikan.
+    """
+    selesai = body.selesai or (date.today() - timedelta(days=6))
+    mulai = body.mulai or (selesai - timedelta(days=91))
+    if mulai >= selesai:
+        raise HTTPException(status_code=422, detail="mulai harus sebelum selesai")
+    try:
+        hasil = await asyncio.to_thread(inversi_jam.jalankan_dari_db, mulai, selesai)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"periode": hasil["periode"], "dibuat": hasil["dibuat"],
+            "kelayakan_lapor": {pol: hp.get("kelayakan_lapor") for pol, hp in hasil["polutan"].items()}}
