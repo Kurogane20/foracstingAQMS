@@ -90,6 +90,12 @@ BAWAAN: dict = {
         # Batas atas rentang berlaku persamaan; kadar air batubara Berau sebenarnya jauh lebih tinggi,
         # sehingga nilai ini memberi emisi tumpahan yang cenderung terlalu tinggi.
         "kadar_air_persen": {"ob": 4.8, "batubara": 4.8},
+        "jepit_kadar_air": True,
+        # Permukaan basah setelah hujan: debu jalan, tumpahan, dan erosi angin site dianggap nol
+        # selama hujan ARG ≥ ambang (0,254 mm, ambang hari hujan AP-42 §13.2.2) pada jam itu atau
+        # dalam sekian jam sebelumnya.
+        "jam_basah_setelah_hujan": 0,
+        "ambang_hujan_basah_mm": 0.254,
         # Tumpahan OB: muat di pit, tumpah di disposal. Batubara: muat di pit, tumpah di ROM,
         # penanganan di stockpile/CPP (dua kali).
         "tumpah_ob": {"pit": 1, "disposal": 1},
@@ -100,6 +106,17 @@ BAWAAN: dict = {
         "erosi_angin_t_ha_tahun": 0.85,
         "fraksi_ukuran_erosi": {"tsp": 1.0, "pm10": 0.5, "pm25": 0.075},
         "erosi_angin_jenis": ["pit", "disposal", "cpp_stockpile"],
+    },
+    # ── Kalibrasi plume AP-42 terhadap AQMS (scripts/dispersi_uji_emisi.py) ───
+    # Skala = Σ beda kadar terukur hilir–hulu / Σ beda plume model, dalam jam lokal yang sama, 13 stasiun.
+    # Latih 4 Agu–30 Sep 2026, uji 1 Okt–3 Nov 2026 (uji 11 Des 2026, ERA5, hujan ARG penakar terdekat):
+    # TSP α = 0,041; pada periode uji rasio beda terukur/model terkalibrasi 0,97 (9 dari 10 stasiun
+    # positif). PM10 dan PM2,5: α negatif (tidak ada sinyal tambang yang terukur) → None, tidak dipetakan
+    # sebagai kadar. Kelas paling stabil dibatasi E: dengan F (bawaan inversi) skala periode latih hanya
+    # memperkirakan 31% beda periode uji; dengan D 6%.
+    "kalibrasi_ap42": {
+        "skala": {"tsp": 0.041, "pm10": None, "pm25": None},
+        "kelas_paling_stabil": "E",
     },
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
@@ -157,6 +174,8 @@ ASUMSI: dict = {
     "faktor_emisi.erosi_angin_t_ha_tahun": "faktor tambang AS beriklim kering; kemungkinan terlalu tinggi untuk iklim basah Berau",
     "faktor_emisi.aktivitas": "produksi bulanan per site (butir 5.3) dibagi rata ke semua jam; ritase per jam belum ada",
     "faktor_emisi.tidak_dihitung": "bulldozer, grader, pengeboran, peledakan, dan erosi angin di jalan belum dihitung",
+    "kalibrasi_ap42.skala": "dari satu periode 3 bulan (musim kemarau ke awal hujan) dan angin ERA5; perlu diuji "
+                            "ulang tiap ada data baru, terutama musim hujan penuh",
 }
 
 

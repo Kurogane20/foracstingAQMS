@@ -104,3 +104,35 @@ def test_impor_aktivitas_membaca_blok_site():
     assert set(d) == {("Lati", "2026-08"), ("Lati", "2026-09")}
     assert d[("Lati", "2026-08")] == {"ob_bcm": 100.0, "batubara_t": 10.0, "jarak_ob_km": 1.5, "jarak_batubara_km": 12.0}
     assert "jarak_batubara_km" not in d[("Lati", "2026-09")]
+
+
+def test_kadar_air_tanpa_jepit_mengurangi_emisi_tumpahan():
+    fe = {**FE, "jepit_kadar_air": False}
+    assert e.ef_tumpah_g_per_t("tsp", 3.0, 20.0, fe) < e.ef_tumpah_g_per_t("tsp", 3.0, 20.0, FE)
+    assert e.ef_tumpah_g_per_t("tsp", 3.0, 4.0, fe) == e.ef_tumpah_g_per_t("tsp", 3.0, 4.0, FE)
+
+
+def test_site_basah_mengikuti_hujan_segmen_dan_jendela():
+    stasiun = [{"uid": "A", "nama": "A", "lat": 2.10, "lon": 117.40, "segmen": 1, "site": "X"},
+               {"uid": "B", "nama": "B", "lat": 2.30, "lon": 117.60, "segmen": 2, "site": "X"}]
+    fitur = [_kotak(2.10, 117.40, "pit", "S1"), _kotak(2.30, 117.60, "pit", "S2")]
+    ks = e.susun_kelompok_site(fitur, jalankan.PROYEKSI, PAR, 50.0, stasiun)
+    assert {(x.site, x.segmen) for x in ks} == {("S1", 1), ("S2", 2)}
+    t = 1789000000 // 3600 * 3600
+    hujan = {1: {t: 2.0}}
+    par = {**PAR, "faktor_emisi": {**FE, "jam_basah_setelah_hujan": 3}}
+    cek = e.site_basah(ks, hujan, par)
+    assert cek(t) == {"S1": True, "S2": False}
+    assert cek(t + 3 * 3600)["S1"] and not cek(t + 4 * 3600)["S1"]
+    luas = {"pit": 10.0}
+    assert sum(e.laju_site(AKT, "2026-09", "tsp", 3.0, luas, FE, basah=True).values()) == 0.0
+
+
+def test_batas_kelas_stabilitas():
+    from app.services.dispersi import meteo
+    malam_tenang = {"u10": 1.5, "radiasi": 0.0, "awan": 0.0, "siang": False}
+    assert meteo.lengkapi(malam_tenang, {})["kelas"] == "F"
+    assert meteo.lengkapi(malam_tenang, {"kelas_paling_stabil": "E"})["kelas"] == "E"
+    siang = {"u10": 1.5, "radiasi": 800.0, "awan": 0.0, "siang": True}
+    assert meteo.lengkapi(siang, {"kelas_paling_stabil": "E"})["kelas"] == meteo.lengkapi(siang, {})["kelas"]
+    assert "kelas_paling_stabil" not in PAR          # inversi dan peta pola tidak ikut berubah
