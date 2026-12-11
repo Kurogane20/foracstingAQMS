@@ -79,7 +79,8 @@ class PetaRequest(BaseModel):
     mode: Literal["prakiraan", "24_jam"] = "prakiraan"
     jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
     # "pola": pola sebaran relatif 0–1 tanpa hasil inversi. "semua" = nama lama, diperlakukan sebagai "pola".
-    sertakan: Literal["teridentifikasi", "pola", "semua"] = "teridentifikasi"
+    # "estimasi": kenaikan kadar terkalibrasi dari faktor emisi AP-42 (saat ini hanya TSP).
+    sertakan: Literal["teridentifikasi", "pola", "estimasi", "semua"] = "teridentifikasi"
     langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
     ambang_ug: float = Field(default=1.0, ge=0.0)
     # False: jawab 202 bila peta jam ini belum dihitung (hitungan dimulai di latar) daripada menunggu
@@ -112,6 +113,8 @@ async def buat_peta(body: PetaRequest):
 
     sertakan="teridentifikasi": kenaikan kadar akibat tambang (µg/m³) dari hasil inversi.
     sertakan="pola": pola sebaran relatif 0–1 (bukan kadar), tidak memakai hasil inversi.
+    sertakan="estimasi": estimasi kenaikan kadar (µg/m³) dari faktor emisi AP-42 dan data produksi,
+    dikalikan faktor kalibrasi terhadap AQMS; hanya polutan yang sudah terkalibrasi (TSP), lainnya 422.
     """
     if any(h < 0 or h > 47 for h in body.jam_ke_depan):
         raise HTTPException(status_code=422, detail="jam_ke_depan harus 0–47")

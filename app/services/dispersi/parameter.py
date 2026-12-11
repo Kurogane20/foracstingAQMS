@@ -117,6 +117,11 @@ BAWAAN: dict = {
     "kalibrasi_ap42": {
         "skala": {"tsp": 0.041, "pm10": None, "pm25": None},
         "kelas_paling_stabil": "E",
+        "periode_latih": ["2026-08-04", "2026-09-30"],
+        "periode_uji": ["2026-10-01", "2026-11-03"],
+        # Metrik periode uji TSP (Chang & Hanna), model terkalibrasi + latar regional; latar saja: FB 0,037,
+        # FAC2 0,538, NMSE 2,053, r 0,463.
+        "uji_tsp": {"fb": -0.018, "fac2": 0.535, "nmse": 1.974, "r": 0.464, "rasio_kontras": 0.97},
     },
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
