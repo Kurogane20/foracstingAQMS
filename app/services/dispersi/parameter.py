@@ -67,6 +67,57 @@ BAWAAN: dict = {
     # angin diambil yang memberi puncak terbesar dari empat arah mata angin.
     "cuaca_acuan_pola": {"u10": 4.0, "awan": 100.0, "radiasi": 0.0, "siang": False,
                          "suhu_k": 300.0, "hujan": 0.0},
+    # ── Faktor emisi (estimasi laju emisi dari data aktivitas, emisi_ap42.py) ─
+    # Jalan tanah industri, US EPA AP-42 §13.2.2 (2006) pers. 1a dan Tabel 13.2.2-2:
+    #   E (lb/VMT) = k · (s/12)^a · (W/3)^b, W = berat rata-rata kendaraan (short ton).
+    # Kadar lanau 8,4%: Tabel 13.2.2-1, "Western surface coal mining, haul road to/from pit".
+    # Tumpahan material, AP-42 §13.2.4 (2006) pers. 1:
+    #   E (kg/Mg) = k · 0,0016 · (U/2,2)^1,3 / (M/2)^1,4, berlaku U 0,6–6,7 m/s dan M 0,25–4,8%.
+    # Erosi angin lahan terbuka, AP-42 §11.9 Tabel 11.9-4: 0,85 Mg/ha/tahun (TSP); pengali
+    # ukuran AP-42 §13.2.5: PM10 0,5, PM2,5 0,075.
+    "faktor_emisi": {
+        "jalan_k_lb_vmt": {"tsp": 4.9, "pm10": 1.5, "pm25": 0.15},
+        "jalan_a": {"tsp": 0.7, "pm10": 0.9, "pm25": 0.9},
+        "jalan_b": 0.45,
+        "kadar_lanau_jalan_persen": 8.4,
+        # Penyiraman tiap 1–2 jam (jadwal butir 5.5); 75% = penyiraman tingkat 2 (>2 L/m²/jam) di
+        # panduan NPI Mining v3.1 (2012), 50% untuk tingkat 1.
+        "efisiensi_penyiraman": 0.75,
+        "truk_batubara": {"muatan_t": 40.0, "berat_kosong_t": 20.0},
+        "truk_ob": {"muatan_t": 91.0, "berat_kosong_t": 72.0},   # kelas Komatsu HD785
+        "densitas_ob_t_per_bcm": 2.1,                          # RKAB (butir 3.1)
+        "tumpah_k": {"tsp": 0.74, "pm10": 0.35, "pm25": 0.053},
+        # Batas atas rentang berlaku persamaan; kadar air batubara Berau sebenarnya jauh lebih tinggi,
+        # sehingga nilai ini memberi emisi tumpahan yang cenderung terlalu tinggi.
+        "kadar_air_persen": {"ob": 4.8, "batubara": 4.8},
+        "jepit_kadar_air": True,
+        # Permukaan basah setelah hujan: debu jalan, tumpahan, dan erosi angin site dianggap nol
+        # selama hujan ARG ≥ ambang (0,254 mm, ambang hari hujan AP-42 §13.2.2) pada jam itu atau
+        # dalam sekian jam sebelumnya.
+        "jam_basah_setelah_hujan": 0,
+        "ambang_hujan_basah_mm": 0.254,
+        # Tumpahan OB: muat di pit, tumpah di disposal. Batubara: muat di pit, tumpah di ROM,
+        # penanganan di stockpile/CPP (dua kali).
+        "tumpah_ob": {"pit": 1, "disposal": 1},
+        "tumpah_batubara": {"pit": 1, "cpp_stockpile": 2},
+        # Debu jalan angkut OB (pit → disposal) dibagi ke pit dan disposal, karena jalan OB tidak
+        # ada di peta jalan angkut klien (peta hanya memuat jalan angkut batubara).
+        "porsi_jalan_ob": {"pit": 0.5, "disposal": 0.5},
+        "erosi_angin_t_ha_tahun": 0.85,
+        "fraksi_ukuran_erosi": {"tsp": 1.0, "pm10": 0.5, "pm25": 0.075},
+        "erosi_angin_jenis": ["pit", "disposal", "cpp_stockpile"],
+    },
+    # ── Kalibrasi plume AP-42 terhadap AQMS (scripts/dispersi_uji_emisi.py) ───
+    # Skala = Σ beda kadar terukur hilir–hulu / Σ beda plume model, dalam jam lokal yang sama, 13 stasiun.
+    # Latih 4 Agu–30 Sep 2026, uji 1 Okt–3 Nov 2026 (uji 11 Des 2026, ERA5, hujan ARG penakar terdekat):
+    # TSP α = 0,041; pada periode uji rasio beda terukur/model terkalibrasi 0,97 (9 dari 10 stasiun
+    # positif). PM10 dan PM2,5: α negatif (tidak ada sinyal tambang yang terukur) → None, tidak dipetakan
+    # sebagai kadar. Kelas paling stabil dibatasi E: dengan F (bawaan inversi) skala periode latih hanya
+    # memperkirakan 31% beda periode uji; dengan D 6%.
+    "kalibrasi_ap42": {
+        "skala": {"tsp": 0.041, "pm10": None, "pm25": None},
+        "kelas_paling_stabil": "E",
+    },
     # ── Reseptor ─────────────────────────────────────────────────────────────
     "tinggi_sensor_m": 2.0,         # asumsi; tinggi pasang AQMS belum terdokumentasi
     # ── Fisika ───────────────────────────────────────────────────────────────
@@ -116,6 +167,15 @@ ASUMSI: dict = {
     "tinggi_sensor_m": "asumsi; tinggi pasang AQMS belum terdokumentasi",
     "porsi_emisi_pola": "bobot peta pola dari inventaris tambang batubara NSW (Katestone 2011); pemetaan "
                         "kegiatan ke jenis sumber asumsi; menunggu data aktivitas klien (butir 5.2, 5.5)",
+    "faktor_emisi.kadar_lanau_jalan_persen": "nilai tipikal AP-42 tambang batubara AS bagian barat; belum diuji di jalan Berau",
+    "faktor_emisi.truk_*": "muatan dan berat kosong perkiraan kelas truk; menunggu spesifikasi berat dari klien",
+    "faktor_emisi.efisiensi_penyiraman": "dari jadwal penyiraman (rencana, bukan realisasi) dan tabel NPI",
+    "faktor_emisi.kadar_air_persen": "batas atas rentang AP-42; kadar air sebenarnya lebih tinggi → emisi tumpahan terlalu tinggi",
+    "faktor_emisi.erosi_angin_t_ha_tahun": "faktor tambang AS beriklim kering; kemungkinan terlalu tinggi untuk iklim basah Berau",
+    "faktor_emisi.aktivitas": "produksi bulanan per site (butir 5.3) dibagi rata ke semua jam; ritase per jam belum ada",
+    "faktor_emisi.tidak_dihitung": "bulldozer, grader, pengeboran, peledakan, dan erosi angin di jalan belum dihitung",
+    "kalibrasi_ap42.skala": "dari satu periode 3 bulan (musim kemarau ke awal hujan) dan angin ERA5; perlu diuji "
+                            "ulang tiap ada data baru, terutama musim hujan penuh",
 }
 
 

@@ -98,7 +98,9 @@ def muat_hujan_segmen(path: Path) -> dict[int, dict[int, float]]:
 def lengkapi(met: dict, par: dict) -> dict:
     """Tambahkan kelas stabilitas ke satu jam cuaca."""
     m = dict(met)
-    m["kelas"] = fisika.kelas_stabilitas(m["u10"], m["radiasi"], m["awan"], m["siang"])
+    kelas = fisika.kelas_stabilitas(m["u10"], m["radiasi"], m["awan"], m["siang"])
+    batas = par.get("kelas_paling_stabil", "F")
+    m["kelas"] = min(kelas, batas)       # "A" < … < "F": kelas lebih stabil dari batas dipotong ke batas
     return m
 
 
