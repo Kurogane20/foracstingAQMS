@@ -161,10 +161,37 @@ BAWAAN: dict = {
     # Kriteria kinerja model dispersi untuk eksperimen lapangan (Chang & Hanna,
     # 2004). Ambang NMSE perlu dicek ulang ke naskah asli sebelum dikutip.
     "kriteria": {"fac2_min": 0.5, "fb_abs_maks": 0.3, "nmse_maks": 1.5},
+    # ── Inversi per jam per segmen (metode tenaga ahli, inversi_jam.py) ─────
+    # Nilai mengikuti CONFIG inversi_multisegmen_v0_9.py. Sebaran ukuran = EPA kategori 3 (slide 23 deck
+    # "Mekanisme Model Inversi"): diameter µm, fraksi massa. Rumus tanpa pantulan tanah = r 0 di script.
+    "inversi_jam": {
+        "rumus": "miring_tanpa_pantulan",
+        "psd": {"tsp": [[1.44, 0.15], [4.37, 0.19], [8.08, 0.17], [12.04, 0.49]],
+                "pm10": [[1.44, 0.294], [3.82, 0.294], [7.64, 0.412]],
+                "pm25": [[0.58, 0.267], [1.53, 0.467], [2.25, 0.267]]},
+        "min_A_ug_m3_per_g_s": 1.0,
+        "latar_tetap_ug_m3": {"tsp": 18.5, "pm10": 18.5, "pm25": 18.5},
+        "joint_min_dof": 1,
+        "joint_maks_cond": 1000.0,
+        "alpha_rentang": [0.001, 100.0],
+        "alpha_langkah": 40,
+        "maks_residu_relatif": 0.10,
+        "pastikan_semua_aktif": True,
+        "trim_persen": 5.0,
+        "qc": {"batas_tsp_ug_m3": 5000.0, "k": 5.0, "min_ug_m3": 300.0},
+        # Q dipetakan sebagai kadar hanya bila latar + Q lebih tepat daripada latar saja di stasiun yang
+        # disisihkan: batas bawah CI95 (bootstrap per hari) perbaikan galat absolut rata-rata > 0.
+        "uji": {"ulangan_bootstrap": 1000, "min_baris": 200},
+    },
 }
 
 # Nilai yang masih asumsi. Dicetak di setiap hasil supaya tidak terbaca sebagai fakta.
 ASUMSI: dict = {
+    "inversi_jam.psd": "EPA kategori 3 dari deck tenaga ahli, satu sebaran untuk semua jenis sumber; belum dari uji "
+                       "laboratorium klien (butir 3.2 'tidak tersedia')",
+    "inversi_jam.latar_tetap_ug_m3": "18,5 µg/m³ dari script tenaga ahli, sama untuk semua polutan; dipakai bila tidak "
+                                     "ada sensor bersih",
+    "inversi_jam.rumus": "tanpa pantulan tanah (r = 0) mengikuti script tenaga ahli; masih perlu konfirmasi ahli",
     "polutan.*.diameter_um": "nilai usulan disetujui tenaga ahli; menunggu distribusi ukuran dari klien (butir 3.1)",
     "jenis.*.densitas_kg_m3": "nilai usulan disetujui tenaga ahli; menunggu isian klien (butir 3.1)",
     "jenis.*.tinggi_pelepasan_m": "nilai usulan disetujui tenaga ahli; menunggu tinggi alat dari klien (butir 2.1–2.4)",
