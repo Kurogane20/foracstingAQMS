@@ -19,7 +19,7 @@ STASIUN = [{"uid": "S1", "nama": "S 1", "lat": 2.150, "lon": 117.450, "segmen": 
 
 
 def _kotak(lat, lon, d=0.002):
-    return {"type": "Feature", "properties": {"id": "pit#0", "jenis": "pit", "nama": "Pit uji"},
+    return {"type": "Feature", "properties": {"id": "pit#0", "jenis": "pit", "nama": "Pit uji", "site": "Binungan"},
             "geometry": {"type": "Polygon", "coordinates": [[[lon - d, lat - d], [lon + d, lat - d], [lon + d, lat + d],
                                                              [lon - d, lat + d], [lon - d, lat - d]]]}}
 
@@ -147,6 +147,20 @@ def test_kelayakan_lapor_regional():
 
 # ── Simpanan per jam & hitung awal (jalur API, tanpa data suntikan) ─────────
 
+def _aktivitas_uji(monkeypatch, tmp=None):
+    """Data aktivitas palsu (Binungan, semua bulan 2026) dan basis data AQMS palsu untuk peta estimasi."""
+    import tempfile
+    from app import db
+    berkas = os.path.join(tmp or tempfile.mkdtemp(), "aktivitas.csv")
+    with open(berkas, "w") as fh:
+        fh.write("site,bulan,ob_bcm,batubara_t,jarak_ob_km,jarak_batubara_km\n")
+        for b in range(1, 13):
+            fh.write(f"Binungan,2026-{b:02d},9000000,1000000,3,30\n")
+    monkeypatch.setattr(peta, "_berkas_aktivitas", lambda: __import__("pathlib").Path(berkas))
+    monkeypatch.setattr(db, "get_hourly_pm", lambda uid, a, b: {a: {"tsp": 80.0, "pm10": 30.0, "pm25": 10.0}})
+    return berkas
+
+
 def _jam_sekarang():
     return int(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).timestamp())
 
@@ -174,6 +188,7 @@ def produksi(monkeypatch):
     monkeypatch.setattr(peta.sumber, "muat_geojson", lambda path: [_kotak(2.150, 117.455)])
     monkeypatch.setattr(peta.meteo, "ambil_prakiraan", cuaca_palsu)
     monkeypatch.setattr(peta, "_hitung_medan_bingkai", hitung)
+    _aktivitas_uji(monkeypatch)
     yield panggil
     for t in list(peta._LATAR.values()):
         t.join(60)
@@ -198,8 +213,9 @@ def test_cuaca_diambil_sekali_per_jam_untuk_pilihan_berbeda(produksi):
 
 
 def test_prahitung_mengisi_semua_kombinasi(produksi):
-    # pola: 3 polutan × 2 mode (tanpa hasil inversi); teridentifikasi: pm25 (satu-satunya di hasil) × 2 mode
-    assert peta.prahitung() == 8
+    # pola: 3 polutan × 2 mode (tanpa hasil inversi); teridentifikasi: pm25 (satu-satunya di hasil) × 2 mode;
+    # estimasi: tsp (satu-satunya yang terkalibrasi) × 2 mode
+    assert peta.prahitung() == 10
     n = produksi["hitung"]
     peta.peta_prakiraan("pm25", list(range(7)), "semua", 300.0, 10.0, "prakiraan")
     peta.peta_prakiraan("pm25", list(range(7)), "teridentifikasi", 300.0, 10.0, "24_jam")
@@ -353,3 +369,71 @@ def test_ringkasan_uji_pola_dari_berkas_terbaru(tmp_path, monkeypatch):
     u["varian"]["bobot Katestone"] = {"selisih_atas_bawah": 5.0, "ci95": [1.2, 9.0]}
     (tmp_path / "uji_pola_tsp_2026-08-04_2026-11-03.json").write_text(json.dumps(u))
     assert "didukung data" in peta.ringkasan_uji_pola("tsp")
+
+
+# ── Peta estimasi terkalibrasi (AP-42) ──────────────────────────────────────
+
+def _estimasi(monkeypatch, cuaca=None, polutan="tsp", par=None):
+    _aktivitas_uji(monkeypatch)
+    if par is not None:
+        monkeypatch.setattr(peta.parameter, "muat_parameter", lambda path=None: par)
+    return peta.peta_prakiraan(polutan, [0], "estimasi", 300.0, 0.0, fitur=[_kotak(2.150, 117.455)],
+                               cuaca=cuaca or _cuaca_semua(), sekarang=SEKARANG)
+
+
+def test_estimasi_kadar_searah_angin_tanpa_inversi(monkeypatch):
+    monkeypatch.setattr(jalankan, "muat_hasil", lambda path=None: None)
+    out = _estimasi(monkeypatch)
+    assert out["sertakan"] == "estimasi" and out["satuan"] == "µg/m³" and out["inversi"] is None
+    assert out["kalibrasi"]["skala"] == pytest.approx(0.041)
+    f = out["frames"][0]
+    assert f["maks"] > 0 and f["laju_emisi"]["Binungan"]["ap42_g_s"]["pit"] > 0
+    # angin dari barat (270°): sebaran ke timur, sisi barat sumber tetap nol
+    lon = np.array([g[1] for g in f["grid"] if g[2] > 0.01 * f["maks"]])
+    assert np.median(lon) > 117.455
+
+
+def test_estimasi_sebanding_skala_kalibrasi(monkeypatch):
+    par = parameter.muat_parameter()
+    a = _estimasi(monkeypatch, par=par)["frames"][0]["maks"]
+    par2 = json.loads(json.dumps(par))
+    par2["kalibrasi_ap42"]["skala"]["tsp"] = 2 * par["kalibrasi_ap42"]["skala"]["tsp"]
+    b = _estimasi(monkeypatch, par=par2)["frames"][0]["maks"]
+    assert b == pytest.approx(2 * a, rel=0.01)
+
+
+def test_estimasi_jam_hujan_emisi_nol(monkeypatch):
+    c = _cuaca_semua()
+    for d in c.values():
+        for m in d.values():
+            m["hujan"] = 5.0
+    f = _estimasi(monkeypatch, cuaca=c)["frames"][0]
+    assert f["site_basah"] == ["Binungan"] and f["maks"] == 0
+
+
+def test_estimasi_ditolak_untuk_polutan_tanpa_kalibrasi(monkeypatch):
+    with pytest.raises(ValueError, match="pola"):
+        _estimasi(monkeypatch, polutan="pm25")
+
+
+def test_estimasi_tsp_tidak_kurang_dari_pm10_bila_pm10_dikalibrasi_sama(monkeypatch):
+    par = parameter.muat_parameter()
+    par = json.loads(json.dumps(par))
+    par["kalibrasi_ap42"]["skala"]["pm10"] = par["kalibrasi_ap42"]["skala"]["tsp"]
+    pm10 = _estimasi(monkeypatch, polutan="pm10", par=par)["frames"][0]["maks"]
+    tsp = _estimasi(monkeypatch, polutan="tsp", par=par)["frames"][0]["maks"]
+    assert tsp >= pm10 > 0
+
+
+def test_estimasi_memuat_kadar_terukur_di_jalur_api(produksi):
+    out = peta.peta_prakiraan("tsp", [0], "estimasi", 300.0, 1.0)
+    assert out["kadar_terukur"] and out["kadar_terukur"][0]["rata_ug_m3"] == 80.0
+    with pytest.raises(ValueError):
+        peta.peta_atau_hitung_latar("pm25", [0], "estimasi", 300.0, 1.0, "prakiraan")
+
+
+def test_endpoint_estimasi(klien, monkeypatch):
+    c, _, mod = klien
+    monkeypatch.setattr(mod.peta, "peta_prakiraan", lambda *a, **k: {"frames": [], "argumen": list(a)})
+    r = c.post("/dispersi/v2/peta", json={"sertakan": "estimasi", "polutan": "tsp"})
+    assert r.status_code == 200 and r.json()["argumen"][2] == "estimasi"
