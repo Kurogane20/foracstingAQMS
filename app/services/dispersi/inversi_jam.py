@@ -151,18 +151,19 @@ def mode_otomatis(A: np.ndarray, joint: bool) -> str:
     return "NNLS" if cukup else "Ridge"
 
 
-def selesaikan(A: np.ndarray, y: np.ndarray, joint: bool, cfg: dict) -> dict:
-    """y = A Q (+ b bila joint), Q ≥ 0, b ≥ 0; b tidak diregularisasi."""
-    n, ynorm = A.shape[1], float(np.linalg.norm(y))
-    mode = mode_otomatis(A, joint)
+def selesaikan_blok(A: np.ndarray, y: np.ndarray, B: np.ndarray, cfg: dict) -> dict:
+    """y = A Q + B b, Q ≥ 0, b ≥ 0; hanya Q yang diregularisasi. B: satu kolom per latar yang ditaksir
+    bersama Q (latar joint satu jam), boleh kosong."""
+    n, J, ynorm = A.shape[1], B.shape[1], float(np.linalg.norm(y))
+    M = np.column_stack([A, B]) if J else A
+    cukup = M.shape[0] >= M.shape[1] and np.linalg.cond(M / np.maximum(np.linalg.norm(M, axis=0), 1e-12)) < 1e3
+    mode = "NNLS" if cukup else "Ridge"
     if ynorm < 1e-12:
-        return {"Q": np.zeros(n), "b": 0.0 if joint else None, "mode": mode, "alpha": 0.0}
-    M = np.column_stack([A, np.ones(len(y))]) if joint else A
+        return {"Q": np.zeros(n), "b": np.zeros(J), "mode": mode, "alpha": 0.0}
     if mode == "NNLS" or n < 1:
         X, alpha = _nnls(M, y), 0.0
     else:
-        D = np.eye(n)
-        Dm = np.column_stack([D, np.zeros(n)]) if joint else D
+        Dm = np.column_stack([np.eye(n), np.zeros((n, J))]) if J else np.eye(n)
         s = float(np.linalg.norm(A, 2)) or 1.0
         alphas = np.logspace(np.log10(cfg["alpha_rentang"][0]), np.log10(cfg["alpha_rentang"][1]), cfg["alpha_langkah"])
         Xs = [_nnls(np.vstack([M, a * s * Dm]), np.concatenate([y, np.zeros(n)])) for a in alphas]
@@ -179,7 +180,13 @@ def selesaikan(A: np.ndarray, y: np.ndarray, joint: bool, cfg: dict) -> dict:
                     i = k
                     break
         X, alpha = Xs[i], float(alphas[i])
-    return {"Q": X[:n], "b": float(X[n]) if joint else None, "mode": mode, "alpha": alpha}
+    return {"Q": X[:n], "b": X[n:], "mode": mode, "alpha": alpha}
+
+
+def selesaikan(A: np.ndarray, y: np.ndarray, joint: bool, cfg: dict) -> dict:
+    """Satu (jam, segmen): y = A Q (+ b bila joint), Q ≥ 0, b ≥ 0; b tidak diregularisasi."""
+    r = selesaikan_blok(A, y, np.ones((len(y), 1)) if joint else np.zeros((len(y), 0)), cfg)
+    return {**r, "b": float(r["b"][0]) if joint else None}
 
 
 def siapkan(cfg: dict, A_all: np.ndarray, c: np.ndarray, expo: np.ndarray, b: np.ndarray, valid: np.ndarray):
@@ -211,14 +218,36 @@ def siapkan(cfg: dict, A_all: np.ndarray, c: np.ndarray, expo: np.ndarray, b: np
 
 # ── Lintasan per jam ─────────────────────────────────────────────────────────
 
-def jalankan_polutan(sis: inversi.Sistem, stasiun: list[dict], proj: Proyeksi, cfg: dict, latar_tetap: float):
-    """Inversi semua jam satu polutan. Hasil: (jam, Q[jam, kelompok], baris uji, hitungan status per segmen)."""
+def _gabung(blok: list[dict], n: int, cfg: dict):
+    """Satu sistem dari beberapa jam (Q tetap dalam jendela): baris ditumpuk, satu kolom latar per jam joint.
+    blok: [{"A": baris × n (semua sumber segmen), "y", "joint"}]. Hasil: (ident, hasil selesaikan_blok, b per blok)."""
+    A = np.vstack([b["A"] for b in blok])
+    y = np.concatenate([b["y"] for b in blok])
+    ident = A.max(axis=0) >= cfg["min_A_ug_m3_per_g_s"]
+    kolom = [i for i, b in enumerate(blok) if b["joint"]]
+    B = np.zeros((len(y), len(kolom)))
+    awal = np.cumsum([0] + [len(b["y"]) for b in blok])
+    for c, i in enumerate(kolom):
+        B[awal[i]:awal[i + 1], c] = 1.0
+    res = selesaikan_blok(A[:, ident], y, B, cfg)
+    b_blok = {i: float(res["b"][c]) for c, i in enumerate(kolom)}
+    return ident, res, b_blok
+
+
+def jalankan_polutan(sis: inversi.Sistem, stasiun: list[dict], proj: Proyeksi, cfg: dict, latar_tetap: float,
+                     utc_offset_jam: int = 8):
+    """Inversi semua jam satu polutan. Hasil: (jam, Q[jam, kelompok], baris uji, hitungan status per segmen).
+
+    cfg["jendela_jam"] (bawaan 1): Q dianggap tetap dalam jendela sepanjang itu (24 = per hari WITA,
+    168 = per minggu). Latar tetap per jam (sensor bersih / tetap, atau ditaksir bersama Q per jam).
+    Dengan 1, hasil sama dengan inversi per jam script tenaga ahli."""
     N, G = len(stasiun), len(sis.kelompok)
     xy = np.array([proj.ke_meter(s["lat"], s["lon"]) for s in stasiun], dtype=float)
     seg_st = np.array([s["segmen"] for s in stasiun])
     seg_kel = np.array([segmen_kunci(k) for k in sis.kelompok])
     segmen = sorted(set(seg_st) & set(seg_kel))
     min_a = cfg["min_A_ug_m3_per_g_s"]
+    jendela = max(int(cfg.get("jendela_jam", 1)), 1)
     jam_u, inv = np.unique(sis.jam, return_inverse=True)
     Q = np.full((len(jam_u), G), np.nan)
     uji, status = [], {int(s): {} for s in segmen}
@@ -226,10 +255,15 @@ def jalankan_polutan(sis: inversi.Sistem, stasiun: list[dict], proj: Proyeksi, c
     def catat(sg, alasan):
         status[int(sg)][alasan] = status[int(sg)].get(alasan, 0) + 1
 
+    # Tahap 1: sistem tiap (jam, segmen) dan lipatan tanpa tiap stasiun, dikumpulkan per jendela.
+    utama: dict = {}            # (jendela, segmen) → [(t, blok)]
+    lipat: dict = {}            # (jendela, segmen, ii) → [(t, blok, b_k, k)]
+    info: dict = {}             # (t, segmen) → (idx, kol, A_all, c)
     urut = np.argsort(inv, kind="stable")
     batas = np.searchsorted(inv[urut], np.arange(len(jam_u) + 1))
     for t in range(len(jam_u)):
         r = urut[batas[t]:batas[t + 1]]
+        w_id = (int(jam_u[t]) + utc_offset_jam * 3600) // (jendela * 3600)
         c = np.full(N, np.nan)
         A = np.zeros((N, G))
         c[sis.stasiun[r]] = sis.c[r]
@@ -245,15 +279,14 @@ def jalankan_polutan(sis: inversi.Sistem, stasiun: list[dict], proj: Proyeksi, c
             if not valid.any():
                 catat(sg, "tanpa data sensor")
                 continue
+            info[(t, sg)] = (idx, kol, A_all, c)
             expo_loc = A_all.max(axis=1) >= min_a
             sist, alasan = siapkan(cfg, A_all, c_loc, expo_loc, b_all[idx], valid)
             if sist is None:
                 catat(sg, alasan)
             else:
-                res = selesaikan(sist["A"], sist["y"], sist["joint"], cfg)
-                q = np.full(len(kol), np.nan)
-                q[sist["ident"]] = res["Q"]
-                Q[t, kol] = q
+                utama.setdefault((w_id, sg), []).append((t, {"A": A_all[sist["pakai"]], "y": sist["y"],
+                                                             "joint": sist["joint"]}))
                 catat(sg, "Q dihitung")
             if len(idx) < 2:
                 continue
@@ -265,13 +298,30 @@ def jalankan_polutan(sis: inversi.Sistem, stasiun: list[dict], proj: Proyeksi, c
                 b_tanpa, _ = pilih_latar(expo, c_tanpa, xy, seg_st, latar_tetap)
                 v = valid.copy()
                 v[k] = False
-                lipat, _ = siapkan(cfg, A_all, c_loc, expo_loc, b_tanpa[idx], v)
-                if lipat is None or np.any(A_all[k][~lipat["ident"]] > min_a):
+                fold, _ = siapkan(cfg, A_all, c_loc, expo_loc, b_tanpa[idx], v)
+                if fold is None:
                     continue
-                res = selesaikan(lipat["A"], lipat["y"], lipat["joint"], cfg)
-                b_k = res["b"] if lipat["joint"] else float(b_tanpa[ii])
-                uji.append((int(jam_u[t]), int(sg), int(ii), float(c[ii]), b_k,
-                            b_k + float(A_all[k][lipat["ident"]] @ res["Q"]), bool(expo_loc[k])))
+                lipat.setdefault((w_id, sg, int(ii)), []).append(
+                    (t, {"A": A_all[fold["pakai"]], "y": fold["y"], "joint": fold["joint"]}, float(b_tanpa[ii]), k))
+
+    # Tahap 2: selesaikan per jendela.
+    for (w_id, sg), daftar in utama.items():
+        ident, res, _ = _gabung([b for _, b in daftar], len(np.where(seg_kel == sg)[0]), cfg)
+        kol = np.where(seg_kel == sg)[0]
+        q = np.full(len(kol), np.nan)
+        q[ident] = res["Q"]
+        for t, _ in daftar:
+            Q[t, kol] = q
+    for (w_id, sg, ii), daftar in lipat.items():
+        ident, res, b_blok = _gabung([b for _, b, _, _ in daftar], len(np.where(seg_kel == sg)[0]), cfg)
+        for i, (t, blok, b_spasial, k) in enumerate(daftar):
+            idx, kol, A_all, c = info[(t, sg)]
+            if np.any(A_all[k][~ident] > min_a):
+                continue
+            b_k = b_blok.get(i, b_spasial) if blok["joint"] else b_spasial
+            uji.append((int(jam_u[t]), int(sg), int(ii), float(c[ii]), b_k,
+                        b_k + float(A_all[k][ident] @ res["Q"]), bool(A_all[k].max() >= min_a)))
+    uji.sort()
     return jam_u, Q, uji, status
 
 
@@ -390,7 +440,8 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
         if len(sis.c) < 100:
             hasil["polutan"][pol] = {"catatan": f"baris layak terlalu sedikit ({len(sis.c)})"}
             continue
-        jam_u, Q, uji, status = jalankan_polutan(sis, stasiun, PROYEKSI, cfg, cfg["latar_tetap_ug_m3"][pol])
+        jam_u, Q, uji, status = jalankan_polutan(sis, stasiun, PROYEKSI, cfg, cfg["latar_tetap_ug_m3"][pol],
+                                                 par["utc_offset_jam"])
         ujian = uji_daya_jelas(uji, stasiun, par["kriteria"], cfg)
         emisi = ringkas_q(Q, kel, cfg["trim_persen"])
         m24 = {"dihitung": False, "alasan": "dimatikan (inversi_jam.maks_24j.hitung)"}

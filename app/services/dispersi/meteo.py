@@ -127,7 +127,7 @@ def pakai_angin_aqms(met_st: dict[int, dict], obs_st: dict[int, dict], koreksi_d
                      tinggi_m: float) -> tuple[dict[int, dict], int]:
     """Ganti angin ERA5 dengan angin AQMS pada jam yang punya data angin AQMS.
 
-    Arah dikoreksi orientasi baling-baling; kecepatan dinaikkan dari tinggi
+    Arah dikoreksi selisih orientasi sensor (penanda utara sensor angin); kecepatan dinaikkan dari tinggi
     anemometer ke 10 m dengan eksponen netral 0,15. Radiasi, awan, suhu, dan
     hujan tetap dari ERA5. Hasil: (cuaca baru, jumlah jam yang diganti).
     """
@@ -142,6 +142,15 @@ def pakai_angin_aqms(met_st: dict[int, dict], obs_st: dict[int, dict], koreksi_d
         baru[jam] = m
         n += 1
     return baru, n
+
+
+def putar_arah(met_st: dict[int, dict], derajat: float) -> dict[int, dict]:
+    """Putar arah angin model (ERA5/Open-Meteo) sebesar `derajat` searah jarum jam; jam dengan angin
+    terukur AQMS (sumber_angin = "aqms") tidak diubah. derajat 0 → data dikembalikan apa adanya."""
+    if not derajat:
+        return met_st
+    return {j: (m if m.get("sumber_angin") == "aqms" else {**m, "arah": (m["arah"] + derajat) % 360.0})
+            for j, m in met_st.items()}
 
 
 def rata_arah(arah_deg, bobot=None) -> float:
