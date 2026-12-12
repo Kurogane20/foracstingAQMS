@@ -245,3 +245,90 @@ def test_peta_maks_24j_disembunyikan_bila_dipaksa():
     assert "grid" not in inversi_jam.ringkasan(h, per_jam=True)["polutan"]["tsp"]["maks_24j"]
     with pytest.raises(ValueError):
         peta.peta_prakiraan("tsp", None, "pola", mode="maks_24j", hasil=h)
+
+
+def test_kontur_survei_mengganti_dem_hanya_di_wilayah_survei():
+    from app.services.dispersi import dem
+    lats = np.arange(20) * 0.001
+    d = dem.Dem(117.0, 2.0, 0.001, 0.001, np.full((20, 20), 50.0, dtype=np.float32), "uji")
+    ke_utm = lambda lon, lat: ((np.asarray(lon) - 117.0) * 111_000.0, (np.asarray(lat) - 2.0) * 111_000.0)
+    # Pit: kontur melingkar −40 m di sekitar (0,005°, 0,005°) ≈ (555 m, 555 m), radius 150 m
+    t = np.linspace(0, 2 * np.pi, 200)
+    xy = np.column_stack([555 + 150 * np.cos(t), 555 + 150 * np.sin(t)])
+    xy = np.vstack([xy, [[555.0, 555.0]]])
+    z = np.concatenate([np.full(200, -40.0), [-60.0]])
+    r = dem.timpa_kontur(d, xy, z, ke_utm, maks_jarak_m=100.0, sel_m=5.0)
+    assert r["sel_diganti"] > 0 and r["elevasi_min_m"] < -40
+    assert d.elevasi(np.array([2.005]), np.array([117.005]))[0] < -40       # dasar pit dari survei
+    assert d.elevasi(np.array([2.018]), np.array([117.018]))[0] == pytest.approx(50.0)   # di luar survei tetap
+    assert "kontur" in d.sumber
+
+
+# ── Open pit (ISC3/AERMOD) ──────────────────────────────────────────────────
+
+def _pit_uji(dalam=60.0):
+    """Pit persegi panjang 600 × 300 m (sumbu panjang timur–barat) dengan DEM: bibir 50 m, dasar 50 − dalam."""
+    from app.services.dispersi import dem, openpit
+    from app.services.dispersi.sumber import Kelompok
+    xs, ys = np.meshgrid(np.arange(-275, 300, 50.0), np.arange(-125, 150, 50.0))
+    e, n = xs.ravel(), ys.ravel()
+    k = Kelompok("segmen1:pit", "S", "pit", fitur=["pit uji"], timur=e, utara=n, bobot=np.full(len(e), 1 / len(e)),
+                 sy0=np.full(len(e), 50 / 4.3), sz0=np.full(len(e), 1.4), h=np.full(len(e), 3.0),
+                 z=np.full(len(e), 50.0 - dalam), id_fitur=np.zeros(len(e), dtype=int),
+                 cincin=[[np.array([[-300, -150], [300, -150], [300, 150], [-300, 150], [-300, -150]], float)]])
+    proj = Proyeksi(2.15, 117.45)
+    lat0, lon0 = proj.ke_derajat(-3000.0, -3000.0)
+    d = dem.Dem(float(lon0), float(lat0), 0.0005, 0.0005, np.full((120, 120), 50.0, dtype=np.float32), "uji")
+    openpit.pasang([k], proj, d)
+    return k, d, proj
+
+
+def test_openpit_fraksi_lolos_dan_area():
+    from app.services.dispersi import openpit
+    assert openpit.fraksi_lolos(0.0, 3.0) == 1.0
+    assert openpit.fraksi_lolos(0.087, 3.0) == pytest.approx(0.5, rel=0.01)       # v_g = α·U → separuh
+    k, _, _ = _pit_uji(dalam=60.0)
+    pit = k.pit[0]
+    assert pit.L > pit.W and pit.dalam_efektif_m == pytest.approx(60.0, abs=0.5)
+    assert pit.L * pit.W == pytest.approx(600 * 300, rel=0.01)
+    # angin searah sumbu panjang: R = L = 600, Dr = 57/600 → Ae = √(1 − 1,7·Dr^⅓)
+    assert openpit.fraksi_area(pit, 90.0, 3.0) == pytest.approx(np.sqrt(1 - 1.7 * (57 / pit.L) ** (1 / 3)), rel=1e-6)
+    # angin melintang: R = W = 300, Dr = 0,19 → masih < 0,2; pit 120 m: Dr ≥ 0,2 → Ae = 0,08
+    sangat, _, _ = _pit_uji(dalam=120.0)
+    assert openpit.fraksi_area(sangat.pit[0], 0.0, 3.0) == 0.08
+    dangkal, _, _ = _pit_uji(dalam=4.0)
+    assert openpit.fraksi_area(dangkal.pit[0], 90.0, 3.0) > 0.8
+
+
+def test_openpit_area_efektif_di_sisi_hulu():
+    from app.services.dispersi import openpit
+    k, _, _ = _pit_uji(dalam=60.0)
+    pilih, wb, ae = openpit.elemen_efektif(k, k.pit[0], 270.0, 3.0)             # angin dari barat
+    assert k.timur[pilih].max() < 0 and wb.sum() == pytest.approx(1.0)
+    pilih2, _, _ = openpit.elemen_efektif(k, k.pit[0], 90.0, 3.0)               # angin dari timur
+    assert k.timur[pilih2].min() > 0
+
+
+def test_openpit_pit_dalam_menahan_debu_dan_reseptor_di_dalam_nol():
+    from app.services.dispersi import openpit
+    par = parameter.muat_parameter()
+    met = {"u10": 3.0, "arah": 270.0, "kelas": "D", "suhu_k": 300.0}
+    px, py = np.array([1000.0, 0.0]), np.array([0.0, 0.0])
+    dalam, _, _ = _pit_uji(dalam=60.0)
+    dangkal, _, _ = _pit_uji(dalam=4.0)
+    c_dalam = openpit.kontribusi(dalam, px, py, 50.0, met, 30.0, par, "miring_tanpa_pantulan")
+    c_dangkal = openpit.kontribusi(dangkal, px, py, 50.0, met, 30.0, par, "miring_tanpa_pantulan")
+    assert 0 < c_dalam[0] < c_dangkal[0]
+    assert openpit.di_dalam_pit(dalam, px, py).tolist() == [False, True]
+
+
+def test_kernel_stasiun_openpit_menggantikan_elemen_pit():
+    k, _, proj = _pit_uji(dalam=60.0)
+    par = {**parameter.muat_parameter(), "pakai_dem": True, "rumus": "miring_tanpa_pantulan"}
+    lat, lon = proj.ke_derajat(1000.0, 0.0)
+    st = {"uid": "S", "lat": float(lat), "lon": float(lon), "z_dem": 50.0}
+    met = {"u10": 3.0, "arah": 270.0, "awan": 50.0, "radiasi": 400.0, "siang": True, "suhu_k": 300.0, "kelas": "D"}
+    biasa = inversi.baris_kernel(inversi._kernel_stasiun(st, [k], proj, par), met, [k], 30.0, par)[0]
+    pit = inversi.baris_kernel(inversi._kernel_stasiun(st, [k], proj, {**par, "openpit": True}), met, [k], 30.0,
+                               {**par, "openpit": True})[0]
+    assert biasa > 0 and 0 < pit < biasa

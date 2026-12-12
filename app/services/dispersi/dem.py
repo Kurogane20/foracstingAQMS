@@ -3,7 +3,10 @@
 Sumber (scripts/dispersi_impor_dem.py menggabungkan keduanya menjadi satu grid lintang-bujur):
 - DEMNAS (BIG, ±8 m) sebagai sumber utama, ubin GeoTIFF dari folder Simulasi Inversi tenaga ahli;
 - Copernicus GLO-30 (±30 m, data terbuka ESA) untuk bagian yang tidak tertutup DEMNAS.
-Keduanya model permukaan (DSM): puncak pohon dan bangunan ikut terbaca.
+- kontur survei pit klien (butir 7.2, Okt 2026, UTM 50N) mengganti keduanya di wilayah survei, sehingga
+  kedalaman pit dan timbunan disposal mengikuti kondisi tambang terbaru (timpa_kontur).
+DEMNAS dan Copernicus adalah model permukaan (DSM): puncak pohon dan bangunan ikut terbaca; kontur survei
+adalah permukaan tanah.
 
 Dipakai seperti script tenaga ahli (inversi_multisegmen_v0_9, "terrain-following"): tinggi plume
 efektif sumber terhadap reseptor He = max(H + z_sumber − z_reseptor, 0). Bukit tidak membelokkan atau
@@ -132,6 +135,51 @@ def bangun(utama: list[Path], cadangan: list[Path], batas: tuple[float, float, f
     nama = (f"DEMNAS ({len(utama)} ubin) + Copernicus GLO-30 ({len(cadangan)} ubin)" if cadangan
             else f"DEMNAS ({len(utama)} ubin)")
     return Dem(float(lons[0]), float(lats[0]), langkah_deg, langkah_deg, z, nama), ringkas
+
+
+def timpa_kontur(d: Dem, xy: np.ndarray, z: np.ndarray, ke_utm, maks_jarak_m: float = 150.0,
+                 sel_m: float = 20.0) -> dict:
+    """Ganti elevasi DEM di wilayah survei dengan permukaan dari kontur (titik UTM xy, elevasi z).
+
+    Titik kontur dirata-rata per sel sel_m (verteks kontur rapat, ±3–6 m), lalu diinterpolasi linear
+    (triangulasi). Sel DEM diganti bila titik kontur terdekat ≤ maks_jarak_m; di luar itu DEM tetap.
+    ke_utm(lon, lat) → (x, y) di proyeksi kontur. Hasil: ringkasan perubahan."""
+    from scipy.interpolate import LinearNDInterpolator
+    from scipy.spatial import cKDTree
+
+    kunci = np.floor(xy / sel_m).astype(np.int64)
+    _, inv = np.unique(kunci, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    n = np.bincount(inv)
+    px = np.bincount(inv, xy[:, 0]) / n
+    py = np.bincount(inv, xy[:, 1]) / n
+    pz = np.bincount(inv, z) / n
+    pohon = cKDTree(np.column_stack([px, py]))
+    lats = d.lat0 + np.arange(d.z.shape[0]) * d.dlat
+    lons = d.lon0 + np.arange(d.z.shape[1]) * d.dlon
+    LA, LO = np.meshgrid(lats, lons, indexing="ij")
+    gx, gy = ke_utm(LO.ravel(), LA.ravel())
+    gx, gy = np.asarray(gx), np.asarray(gy)
+    dalam_kotak = ((gx >= px.min() - maks_jarak_m) & (gx <= px.max() + maks_jarak_m) &
+                   (gy >= py.min() - maks_jarak_m) & (gy <= py.max() + maks_jarak_m))
+    idx = np.where(dalam_kotak)[0]
+    jarak, _ = pohon.query(np.column_stack([gx[idx], gy[idx]]), distance_upper_bound=maks_jarak_m)
+    idx = idx[np.isfinite(jarak)]
+    nilai = LinearNDInterpolator(np.column_stack([px, py]), pz)(gx[idx], gy[idx])
+    ok = np.isfinite(nilai)
+    idx, nilai = idx[ok], nilai[ok]
+    datar = d.z.ravel()
+    lama = datar[idx].copy()
+    datar[idx] = nilai
+    d.z = datar.reshape(d.z.shape)
+    d.sumber += " + kontur survei klien"
+    beda = nilai - lama
+    beda = beda[np.isfinite(beda)]
+    return {"titik_kontur": int(len(z)), "sel_diganti": int(len(idx)),
+            "sel_diganti_persen": round(100 * len(idx) / d.z.size, 1),
+            "beda_median_m": round(float(np.median(beda)), 1) if len(beda) else None,
+            "beda_p5_m": round(float(np.percentile(beda, 5)), 1) if len(beda) else None,
+            "elevasi_min_m": round(float(nilai.min()), 1) if len(nilai) else None}
 
 
 # ── Elevasi untuk model ──────────────────────────────────────────────────────

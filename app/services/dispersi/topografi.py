@@ -6,7 +6,9 @@ bahwa kontur di dalam poligon pit memang lebih rendah daripada sekelilingnya.
 
 Dipakai untuk:
 - kedalaman tiap pit: data pendukung algoritme open pit (AERMOD/ISC3) yang BELUM dipakai
-  perhitungan; model dispersi tetap menganggap medan datar;
+  perhitungan;
+- elevasi DEM inversi per jam: scripts/dispersi_impor_dem.py --kontur menimpa DEMNAS/Copernicus di
+  wilayah survei dengan permukaan dari kontur ini (dem.timpa_kontur); inversi v2 tetap medan datar;
 - lapisan kontur ringkas untuk tampilan peta.
 """
 from __future__ import annotations

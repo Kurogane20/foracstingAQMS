@@ -42,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import numpy as np
 
-from app.services.dispersi import dem, emisi_ap42, emisi_tipikal, fisika, inversi_jam, meteo, parameter, sumber
+from app.services.dispersi import dem, emisi_ap42, openpit, emisi_tipikal, fisika, inversi_jam, meteo, parameter, sumber
 from app.services.dispersi.sumber import Kelompok
 
 WITA = timezone(timedelta(hours=8))
@@ -199,14 +199,23 @@ def kontribusi_kelompok(k: Kelompok, ge: np.ndarray, gn: np.ndarray, met: dict, 
     vd = max(vs, par["vd_min_m_s"])
     u = fisika.angin_di_ketinggian(met["u10"], float(k.h[0]), kelas, par["eksponen_angin"], par["angin_min_m_s"])
     acc = np.zeros(len(pe))
+    el = np.arange(len(k.bobot))
+    pakai_pit = bool(par.get("openpit") and k.pit)
+    if pakai_pit:                                        # elemen pit lewat algoritme open pit (openpit.py)
+        el = np.setdiff1d(el, np.concatenate([p.idx for p in k.pit]))
     potong = max(1, MAKS_PASANGAN // max(len(pe), 1))
-    for a in range(0, len(k.bobot), potong):
-        b = slice(a, a + potong)
+    for a in range(0, len(el), potong):
+        b = el[a:a + potong]
         x, y = fisika.ke_koordinat_plume(pe[:, None] - k.timur[None, b], pn[:, None] - k.utara[None, b], met["arah"])
         h = k.h[None, b] if zr is None else dem.tinggi_efektif(k.h[None, b], k.z[None, b], zr)
         c = fisika.konsentrasi_per_q(x, y, par["tinggi_sensor_m"], h, u, kelas, vs, vd,
                                      k.sy0[None, b], k.sz0[None, b], rumus=par["rumus"])
         acc += (c * k.bobot[None, b]).sum(axis=1)
+    if pakai_pit:
+        zp = None if zr is None else zr[:, 0]
+        cp = openpit.kontribusi(k, pe, pn, zp, met, diameter_um, par, par["rumus"])
+        cp[openpit.di_dalam_pit(k, pe, pn)] = 0.0       # reseptor di dalam pit tidak dihitung (AERMOD)
+        acc += cp
     out[m] = acc
     return out
 
@@ -511,6 +520,9 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
     d_dem = dem.muat() if par.get("pakai_dem") else None
     if d_dem is not None:
         dem.pasang(semua_kel, [], proj, d_dem)
+        if per_jam and par["inversi_jam"].get("openpit") and (hasil or {}).get("openpit") is not None:
+            openpit.pasang(semua_kel, proj, d_dem)
+            par["openpit"] = True
     q_pakai = (q_pola(semua_kel, par, polutan) if pola else pilih_q_jam(hasil, polutan) if per_jam
                else pilih_q(hasil, polutan, sertakan))
     kel = [k for k in semua_kel if k.kunci in q_pakai]

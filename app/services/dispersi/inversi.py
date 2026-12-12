@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import lsq_linear
 
-from app.services.dispersi import dem, fisika, meteo
+from app.services.dispersi import dem, openpit, fisika, meteo
 from app.services.dispersi.sumber import Kelompok, Proyeksi
 
 logger = logging.getLogger(__name__)
@@ -41,9 +41,15 @@ def _kernel_stasiun(st: dict, kelompok: list[Kelompok], proj: Proyeksi, par: dic
     se, sn = proj.ke_meter(st["lat"], st["lon"])
     jang = par["jangkauan_maks_km"] * 1000.0
     dE, dN, w, sy0, sz0, h, gi = [], [], [], [], [], [], []
+    pit_g = []
     for g, k in enumerate(kelompok):
         de, dn = se - k.timur, sn - k.utara
         m = de * de + dn * dn <= jang * jang
+        if par.get("openpit") and k.pit:                 # elemen pit dihitung openpit.kontribusi per jam
+            idx = np.concatenate([p.idx for p in k.pit])
+            if m[idx].any():
+                pit_g.append(g)
+            m[idx] = False
         if not np.any(m):
             continue
         dE.append(de[m]); dN.append(dn[m]); w.append(k.bobot[m])
@@ -53,10 +59,14 @@ def _kernel_stasiun(st: dict, kelompok: list[Kelompok], proj: Proyeksi, par: dic
         else:
             h.append(k.h[m])
         gi.append(np.full(int(m.sum()), g))
-    if not dE:
+    if not dE and not pit_g:
         return None
-    return {k: np.concatenate(v) for k, v in
-            dict(dE=dE, dN=dN, w=w, sy0=sy0, sz0=sz0, h=h, g=gi).items()}
+    if not dE:
+        geo = {k: np.zeros(0, dtype=int if k == "g" else float) for k in ("dE", "dN", "w", "sy0", "sz0", "h", "g")}
+    else:
+        geo = {k: np.concatenate(v) for k, v in dict(dE=dE, dN=dN, w=w, sy0=sy0, sz0=sz0, h=h, g=gi).items()}
+    geo.update(pit_g=pit_g, se=float(se), sn=float(sn), z=st.get("z_dem") if par.get("pakai_dem") else None)
+    return geo
 
 
 def baris_kernel(geo: dict, met: dict, kelompok: list[Kelompok], diameter_um: float, par: dict) -> np.ndarray:
@@ -74,7 +84,11 @@ def baris_kernel(geo: dict, met: dict, kelompok: list[Kelompok], diameter_um: fl
     vd = np.maximum(vs, par["vd_min_m_s"])
     k_el = fisika.konsentrasi_per_q(x, y, par["tinggi_sensor_m"], geo["h"], u_g[geo["g"]], kelas,
                                     vs, vd, geo["sy0"], geo["sz0"], rumus=par["rumus"])
-    return np.bincount(geo["g"], weights=k_el * geo["w"], minlength=G)
+    out = np.bincount(geo["g"], weights=k_el * geo["w"], minlength=G).astype(float)
+    for g in geo.get("pit_g", []):                      # algoritme open pit (openpit.py)
+        out[g] += openpit.kontribusi(kelompok[g], np.array([geo["se"]]), np.array([geo["sn"]]), geo["z"], met,
+                                     diameter_um, par, par["rumus"])[0]
+    return out
 
 
 def susun_sistem(polutan: str, stasiun: list[dict], obs: dict, met: dict, hujan: dict,
