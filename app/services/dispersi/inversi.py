@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import lsq_linear
 
-from app.services.dispersi import fisika, meteo
+from app.services.dispersi import dem, fisika, meteo
 from app.services.dispersi.sumber import Kelompok, Proyeksi
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,11 @@ def _kernel_stasiun(st: dict, kelompok: list[Kelompok], proj: Proyeksi, par: dic
         if not np.any(m):
             continue
         dE.append(de[m]); dN.append(dn[m]); w.append(k.bobot[m])
-        sy0.append(k.sy0[m]); sz0.append(k.sz0[m]); h.append(k.h[m])
+        sy0.append(k.sy0[m]); sz0.append(k.sz0[m])
+        if par.get("pakai_dem") and k.z is not None:     # tinggi plume mengikuti medan (dem.py)
+            h.append(dem.tinggi_efektif(k.h[m], k.z[m], st.get("z_dem")))
+        else:
+            h.append(k.h[m])
         gi.append(np.full(int(m.sum()), g))
     if not dE:
         return None

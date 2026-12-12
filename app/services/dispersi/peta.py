@@ -25,6 +25,8 @@ Empat pilihan `sertakan`:
     (metode tenaga ahli, inversi_jam.py), dengan rumus dan sebaran ukuran partikel yang sama dengan
     inversinya. Hanya segmen yang lolos uji daya jelas (latar + Q lebih tepat daripada latar saja di
     stasiun yang disisihkan); selama uji gagal, peta kosong dengan peringatan.
+    mode "maks_24j" (hanya untuk "inversi_jam"): hari dengan rata-rata 24 jam tertinggi selama periode
+    inversi, dihitung saat inversi (inversi_jam.maks_24j) dan dibandingkan dengan baku mutu 24 jam.
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import numpy as np
 
-from app.services.dispersi import emisi_ap42, emisi_tipikal, fisika, inversi_jam, meteo, parameter, sumber
+from app.services.dispersi import dem, emisi_ap42, emisi_tipikal, fisika, inversi_jam, meteo, parameter, sumber
 from app.services.dispersi.sumber import Kelompok
 
 WITA = timezone(timedelta(hours=8))
@@ -109,14 +111,15 @@ def _peringatan_jam(hasil: dict, polutan: str, q_pakai: dict) -> list[str]:
 
 def medan_psd(kel: list[Kelompok], q_pakai: dict[str, dict], met_j: dict, stasiun: list[dict],
               proj: sumber.Proyeksi, par: dict, psd: list, ge: np.ndarray, gn: np.ndarray,
-              per_kelompok: dict | None = None) -> tuple[np.ndarray, dict]:
+              per_kelompok: dict | None = None, zg: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """Medan untuk sebaran ukuran [(diameter µm, fraksi massa)]; satu ukuran = hitung_medan biasa."""
     if len(psd) == 1 and psd[0][1] == 1.0:
-        return hitung_medan(kel, q_pakai, met_j, stasiun, proj, par, psd[0][0], ge, gn, per_kelompok=per_kelompok)
+        return hitung_medan(kel, q_pakai, met_j, stasiun, proj, par, psd[0][0], ge, gn, per_kelompok=per_kelompok,
+                            zg=zg)
     total, pk = np.zeros(len(ge)), {}
     for d, f in psd:
         q_f = {k: {**v, "q": v["q"] * f} for k, v in q_pakai.items()}
-        medan, _ = hitung_medan(kel, q_f, met_j, stasiun, proj, par, float(d), ge, gn, per_kelompok=pk)
+        medan, _ = hitung_medan(kel, q_f, met_j, stasiun, proj, par, float(d), ge, gn, per_kelompok=pk, zg=zg)
         total += medan
     if per_kelompok is not None:
         for k, v in pk.items():
@@ -182,7 +185,7 @@ def grid_untuk(kelompok: list[Kelompok], langkah_m: float, tepi_m: float = 3000.
 
 
 def kontribusi_kelompok(k: Kelompok, ge: np.ndarray, gn: np.ndarray, met: dict, diameter_um: float,
-                        par: dict, jangkauan_m: float) -> np.ndarray:
+                        par: dict, jangkauan_m: float, zg: np.ndarray | None = None) -> np.ndarray:
     """Kadar di titik grid untuk kelompok k yang melepas 1 g/s (µg/m³)."""
     out = np.zeros(len(ge))
     m = ((ge >= k.timur.min() - jangkauan_m) & (ge <= k.timur.max() + jangkauan_m) &
@@ -190,6 +193,7 @@ def kontribusi_kelompok(k: Kelompok, ge: np.ndarray, gn: np.ndarray, met: dict, 
     if not m.any():
         return out
     pe, pn = ge[m], gn[m]
+    zr = zg[m][:, None] if (zg is not None and k.z is not None and par.get("pakai_dem")) else None
     kelas = met["kelas"]
     vs = fisika.kecepatan_jatuh(diameter_um, par["jenis"][k.jenis]["densitas_kg_m3"], met["suhu_k"])
     vd = max(vs, par["vd_min_m_s"])
@@ -199,7 +203,8 @@ def kontribusi_kelompok(k: Kelompok, ge: np.ndarray, gn: np.ndarray, met: dict, 
     for a in range(0, len(k.bobot), potong):
         b = slice(a, a + potong)
         x, y = fisika.ke_koordinat_plume(pe[:, None] - k.timur[None, b], pn[:, None] - k.utara[None, b], met["arah"])
-        c = fisika.konsentrasi_per_q(x, y, par["tinggi_sensor_m"], k.h[None, b], u, kelas, vs, vd,
+        h = k.h[None, b] if zr is None else dem.tinggi_efektif(k.h[None, b], k.z[None, b], zr)
+        c = fisika.konsentrasi_per_q(x, y, par["tinggi_sensor_m"], h, u, kelas, vs, vd,
                                      k.sy0[None, b], k.sz0[None, b], rumus=par["rumus"])
         acc += (c * k.bobot[None, b]).sum(axis=1)
     out[m] = acc
@@ -208,8 +213,9 @@ def kontribusi_kelompok(k: Kelompok, ge: np.ndarray, gn: np.ndarray, met: dict, 
 
 def hitung_medan(kelompok: list[Kelompok], q_pakai: dict[str, dict], met_per_uid: dict[str, dict],
                  stasiun: list[dict], proj: sumber.Proyeksi, par: dict, diameter_um: float,
-                 ge: np.ndarray, gn: np.ndarray, per_kelompok: dict | None = None) -> tuple[np.ndarray, dict]:
-    """Jumlah sumbangan semua kelompok terpakai pada satu jam cuaca.
+                 ge: np.ndarray, gn: np.ndarray, per_kelompok: dict | None = None,
+                 zg: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+    """Jumlah sumbangan semua kelompok terpakai pada satu jam cuaca (zg: elevasi titik grid, bila DEM).
 
     Hasil: (medan, puncak tiap kelompok, tanpa pembulatan). Bila `per_kelompok` diberikan, medan
     tiap kelompok ditambahkan ke dalamnya (untuk puncak rata-rata 24 jam per kelompok).
@@ -227,7 +233,7 @@ def hitung_medan(kelompok: list[Kelompok], q_pakai: dict[str, dict], met_per_uid
         if met["u10"] < par["angin_tenang_m_s"]:
             met = dict(met, u10=par["angin_tenang_m_s"])   # angin tenang: batas bawah, ditandai di hasil
         c = q_pakai[k.kunci]["q"] * kontribusi_kelompok(k, ge, gn, met, diameter_um, par,
-                                                        par.get("jangkauan_peta_km", 20.0) * 1000.0)
+                                                        par.get("jangkauan_peta_km", 20.0) * 1000.0, zg)
         total += c
         puncak[k.kunci] = float(c.max())
         if per_kelompok is not None:
@@ -498,9 +504,13 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
     if per_jam:
         par = copy.deepcopy(par)
         par["rumus"] = par["inversi_jam"]["rumus"]
+        par["pakai_dem"] = bool(par["inversi_jam"].get("pakai_dem")) and (hasil or {}).get("topografi") is not None
     stasiun = hasil["stasiun"] if hasil else [{k: s[k] for k in ("uid", "nama", "lat", "lon", "segmen", "site")}
                                               for s in sumber.STASIUN]
     semua_kel = kelompok_peta(fitur, par, stasiun, proj)
+    d_dem = dem.muat() if par.get("pakai_dem") else None
+    if d_dem is not None:
+        dem.pasang(semua_kel, [], proj, d_dem)
     q_pakai = (q_pola(semua_kel, par, polutan) if pola else pilih_q_jam(hasil, polutan) if per_jam
                else pilih_q(hasil, polutan, sertakan))
     kel = [k for k in semua_kel if k.kunci in q_pakai]
@@ -524,6 +534,7 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
         cuaca = _cuaca_stasiun(stasiun, perlu, jam0, pakai_simpanan)
     ge, gn = grid_untuk(kel, langkah_m, par.get("tepi_peta_km", 12.0) * 1000.0)
     lat, lon = proj.ke_derajat(ge, gn)
+    zg = d_dem.elevasi(lat, lon) if d_dem is not None else None
 
     bingkai = []
     if mode == "24_jam":
@@ -532,7 +543,7 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
             met_j = {u: c[j] for u, c in cuaca.items() if j in c}
             if not met_j:
                 continue
-            nilai, _ = medan_psd(kel, q_pakai, met_j, stasiun, proj, par, psd, ge, gn, per_kelompok=per_kel)
+            nilai, _ = medan_psd(kel, q_pakai, met_j, stasiun, proj, par, psd, ge, gn, per_kelompok=per_kel, zg=zg)
             jumlah += nilai
             n += 1
         if n:
@@ -548,7 +559,7 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
             met_j = {u: c[j] for u, c in cuaca.items() if j in c}
             if not met_j:
                 continue
-            nilai, puncak = medan_psd(kel, q_pakai, met_j, stasiun, proj, par, psd, ge, gn)
+            nilai, puncak = medan_psd(kel, q_pakai, met_j, stasiun, proj, par, psd, ge, gn, zg=zg)
             tenang = any(m["u10"] < par["angin_tenang_m_s"] for m in met_j.values())
             waktu = datetime.fromtimestamp(j, WITA).strftime("%H:%M")
             bingkai.append((("Sekarang " if h == 0 else f"H+{h} ") + waktu + " WITA",
@@ -670,6 +681,38 @@ def _kunci_medan(polutan: str, mode: str, sertakan: str, langkah_m: float, jam_k
             sumber_q, _sidik_parameter(par), jam0)
 
 
+def peta_maks_24j(polutan: str, hasil: dict) -> dict:
+    """Peta rata-rata 24 jam tertinggi tersimpan di hasil inversi per jam. Hasil paksaan (tanpa lolos uji)
+    tidak pernah ditampilkan."""
+    if polutan not in hasil["polutan"]:
+        raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi per jam")
+    hp = hasil["polutan"][polutan]
+    m = hp.get("maks_24j") or {}
+    tampil = bool(m.get("dihitung")) and not m.get("dipaksa_tanpa_uji")
+    w = _peringatan_jam(hasil, polutan, pilih_q_jam(hasil, polutan))
+    if tampil:
+        w.insert(0, f"Rata-rata 24 jam TERTINGGI selama periode inversi: {m['tanggal_wita']} (WITA), {m['jam_cuaca']} jam; "
+                    f"{m['jam_q_diisi_wakil']} jam tanpa Q diisi Q wakil. Kenaikan akibat tambang saja, tanpa latar; "
+                    f"baku mutu 24 jam {m['baku_mutu_ug_m3']} µg/m³ berlaku untuk kadar total.")
+    elif m.get("dihitung"):
+        w.insert(0, "Peta rata-rata 24 jam tertinggi hanya dihitung untuk pemeriksaan internal (belum lolos uji); "
+                    "tidak ditampilkan.")
+    else:
+        w.insert(0, f"Peta rata-rata 24 jam tertinggi belum tersedia: {m.get('alasan', 'belum dihitung')}.")
+    dasar = {"versi": "dispersi-v2", "label": "inversi per jam", "polutan": polutan, "satuan": "µg/m³",
+             "mode": "maks_24j", "sertakan": "inversi_jam",
+             "inversi": {"dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "topografi": hasil.get("topografi")},
+             "kelompok": [{"kelompok": k, **v} for k, v in pilih_q_jam(hasil, polutan).items()],
+             "peringatan": w, "asumsi": hasil.get("asumsi") or parameter.ASUMSI}
+    if not tampil:
+        return {**dasar, "frames": []}
+    return {**dasar, "baku_mutu_ug_m3": m["baku_mutu_ug_m3"], "melebihi_baku_mutu": m["melebihi_baku_mutu"],
+            "stasiun": m["stasiun"], "maks_harian": m["maks_harian_saring"],
+            "frames": [{"label": f"Rata-rata 24 jam tertinggi {m['tanggal_wita']} WITA", "tanggal_wita": m["tanggal_wita"],
+                        "jam_terhitung": m["jam_cuaca"], "maks": m["maks_ug_m3"],
+                        "puncak_per_kelompok": m["puncak_per_kelompok"], "grid": m["grid"]}]}
+
+
 def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None, sertakan: str = "teridentifikasi",
                    langkah_m: float = 300.0, ambang_ug: float = 1.0, mode: str = "prakiraan",
                    hasil: dict | None = None, fitur: list[dict] | None = None,
@@ -685,6 +728,13 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
     if sertakan == "semua":
         sertakan = "pola"        # pilihan lama: dulu memetakan Q tak teridentifikasi, kini pola relatif
     pola = sertakan == "pola"
+    if mode == "maks_24j":
+        if sertakan != "inversi_jam":
+            raise ValueError("mode maks_24j hanya untuk sertakan='inversi_jam'")
+        hasil = hasil or inversi_jam.muat_hasil()
+        if hasil is None:
+            raise ValueError("Belum ada hasil inversi per jam (POST /dispersi/v2/inversi-jam)")
+        return peta_maks_24j(polutan, hasil)
     pakai_simpanan = hasil is None and fitur is None and cuaca is None and sekarang is None
     if sertakan == "inversi_jam":
         hasil = hasil or inversi_jam.muat_hasil()
@@ -759,6 +809,8 @@ def peta_atau_hitung_latar(polutan: str, jam_ke_depan: list[int] | None, sertaka
 
     if sertakan == "semua":
         sertakan = "pola"
+    if mode == "maks_24j":                       # tersimpan di hasil inversi; tidak dihitung saat diminta
+        return peta_prakiraan(polutan, jam_ke_depan, sertakan, langkah_m, ambang_ug, mode)
     par = parameter.muat_parameter()
     jam_ke_depan = list(jam_ke_depan) if jam_ke_depan is not None else list(range(7))
     if sertakan == "estimasi" and skala_estimasi(par, polutan) is None:

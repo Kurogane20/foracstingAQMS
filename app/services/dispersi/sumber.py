@@ -77,6 +77,7 @@ class Kelompok:
     panjang_km: float = 0.0
     titik: int = 0
     jarak_min_km: float = 0.0       # jarak elemen terdekat ke stasiun mana pun
+    z: np.ndarray = None            # elevasi tanah tiap elemen (m, dem.pasang); None = medan datar
 
 
 def _di_dalam(px: np.ndarray, py: np.ndarray, cincin: np.ndarray) -> np.ndarray:

@@ -152,3 +152,96 @@ def test_endpoint_inversi_jam(klien, monkeypatch):
     r = c.get("/dispersi/v2/inversi-jam")
     assert r.status_code == 200 and "q_per_jam" not in r.json()["polutan"]["tsp"]
     assert "q_per_jam" in c.get("/dispersi/v2/inversi-jam?per_jam=true").json()["polutan"]["tsp"]
+
+
+# ── Topografi (DEM) ─────────────────────────────────────────────────────────
+
+def _tif(path, lon0, lat0, d, z, nodata=None):
+    from PIL import Image, TiffImagePlugin
+    info = TiffImagePlugin.ImageFileDirectory_v2()
+    info[33550] = (d, d, 0.0)
+    info[33922] = (0.0, 0.0, 0.0, lon0, lat0, 0.0)
+    if nodata is not None:
+        info[42113] = str(nodata)
+    Image.fromarray(z.astype(np.float32), mode="F").save(path, tiffinfo=info)
+
+
+def test_dem_utama_menang_cadangan_mengisi_dan_nol_sah(tmp_path):
+    from app.services.dispersi import dem
+    z1 = np.full((10, 10), 100.0)
+    z1[0, 0] = 1.175494351e-38                       # nodata DEMNAS
+    _tif(tmp_path / "a.tif", 117.0, 2.0, 0.01, z1, nodata=1.175494351e-38)
+    _tif(tmp_path / "b.tif", 117.0, 2.0, 0.02, np.zeros((10, 10)))      # lebih luas, elevasi 0 (laut) sah
+    d, ringkas = dem.bangun([tmp_path / "a.tif"], [tmp_path / "b.tif"], (117.02, 1.85, 117.15, 1.98), 0.005)
+    assert ringkas["kosong_persen"] == 0.0 and ringkas["cadangan_persen"] > 0
+    assert d.elevasi(np.array([1.95]), np.array([117.05]))[0] == pytest.approx(100.0)
+    assert d.elevasi(np.array([1.86]), np.array([117.14]))[0] == pytest.approx(0.0)
+    dem.simpan(d, tmp_path / "dem.npz")
+    assert dem.muat(tmp_path / "dem.npz").z.shape == d.z.shape
+
+
+def test_tinggi_efektif_mengikuti_medan():
+    from app.services.dispersi import dem
+    h = np.array([3.0, 3.0, 3.0])
+    he = dem.tinggi_efektif(h, np.array([50.0, 10.0, np.nan]), 20.0)
+    assert np.allclose(he, [33.0, 0.0, 3.0])       # lebih tinggi, terpotong 0, elevasi tak diketahui = datar
+
+
+def test_kernel_stasiun_memakai_tinggi_efektif():
+    from app.services.dispersi.sumber import Kelompok
+    par = parameter.muat_parameter()
+    k = Kelompok("segmen1:pit", "S", "pit", timur=np.array([100.0]), utara=np.array([0.0]), bobot=np.array([1.0]),
+                 sy0=np.array([5.0]), sz0=np.array([1.0]), h=np.array([3.0]), z=np.array([60.0]))
+    st = {"uid": "S", "lat": 2.15, "lon": 117.45, "z_dem": 20.0}
+    proj = Proyeksi(2.15, 117.45)
+    datar = inversi._kernel_stasiun(st, [k], proj, par)
+    medan = inversi._kernel_stasiun(st, [k], proj, {**par, "pakai_dem": True})
+    assert datar["h"][0] == 3.0 and medan["h"][0] == 43.0
+
+
+# ── Peta rata-rata 24 jam tertinggi ─────────────────────────────────────────
+
+def test_q_jam_terisi_wakil_hanya_bila_segmen_kosong():
+    Q = np.array([[np.nan, np.nan, 2.0], [1.0, np.nan, np.nan]])
+    seg = np.array([1, 1, 2])
+    out = inversi_jam._q_jam_terisi(Q, seg, np.array([5.0, 6.0, 7.0]))
+    assert out.tolist() == [[5.0, 6.0, 2.0], [1.0, 0.0, 7.0]]
+
+
+def test_maks_24j_memilih_hari_tertinggi_dan_titik_stasiun():
+    from tests.test_dispersi_peta import _kotak
+    par = parameter.muat_parameter()
+    par["inversi_jam"]["pakai_dem"] = False
+    par["inversi_jam"]["psd"]["tsp"] = [[10.0, 1.0]]
+    par["inversi_jam"]["maks_24j"].update(langkah_saring_m=600.0, langkah_m=300.0, tepi_km=2.0, kandidat=2)
+    st = [{"uid": "S1", "nama": "S 1", "lat": 2.150, "lon": 117.462, "segmen": 1, "site": "Uji"}]
+    t0 = 1_793_462_400                               # 1 Nov 2026 00:00 WITA (31 Okt 16:00 UTC)
+    m = {"u10": 3.0, "arah": 270.0, "awan": 50.0, "radiasi": 400.0, "hujan": 0.0, "suhu_k": 300.0, "siang": True}
+    met = {"S1": {t0 + 3600 * h: dict(m) for h in range(48)}}
+    jam = np.array([t0 + 3600 * h for h in range(48)])
+    Q = np.full((48, 1), 1.0)
+    Q[24:, 0] = 3.0                                  # hari kedua 3× lebih besar
+    obs = {"S1": {int(j): {"tsp": 80.0} for j in jam}}
+    out = inversi_jam.maks_24j("tsp", jam, Q, ["segmen1:pit"], np.array([1.0]), [1], [_kotak(2.150, 117.455)],
+                               st, obs, met, par, Proyeksi(2.15, 117.45), t0, t0 + 48 * 3600, log=lambda *_: None)
+    assert out["dihitung"] and out["tanggal_wita"] == "2026-11-02" and out["jam_cuaca"] == 24
+    harian = out["maks_harian_saring"]
+    assert harian["2026-11-02"] == pytest.approx(3 * harian["2026-11-01"], rel=0.01)
+    assert out["stasiun"][0]["model_tambang_ug_m3"] > 0 and out["stasiun"][0]["ukur_rata_24j_ug_m3"] == 80.0
+    assert out["baku_mutu_ug_m3"] == 230.0 and out["grid"]
+
+
+def test_peta_maks_24j_disembunyikan_bila_dipaksa():
+    h = _hasil_jam(True)
+    m = {"dihitung": True, "tanggal_wita": "2026-11-02", "jam_cuaca": 24, "jam_q_diisi_wakil": 0, "maks_ug_m3": 300.0,
+         "baku_mutu_ug_m3": 230.0, "melebihi_baku_mutu": True, "stasiun": [], "maks_harian_saring": {},
+         "puncak_per_kelompok": {}, "grid": [[2.15, 117.45, 300.0]]}
+    h["polutan"]["tsp"]["maks_24j"] = m
+    out = peta.peta_prakiraan("tsp", None, "inversi_jam", mode="maks_24j", hasil=h)
+    assert out["frames"][0]["maks"] == 300.0 and out["melebihi_baku_mutu"]
+    h["polutan"]["tsp"]["maks_24j"] = {**m, "dipaksa_tanpa_uji": True}
+    out = peta.peta_prakiraan("tsp", None, "inversi_jam", mode="maks_24j", hasil=h)
+    assert out["frames"] == [] and "pemeriksaan internal" in out["peringatan"][0]
+    assert "grid" not in inversi_jam.ringkasan(h, per_jam=True)["polutan"]["tsp"]["maks_24j"]
+    with pytest.raises(ValueError):
+        peta.peta_prakiraan("tsp", None, "pola", mode="maks_24j", hasil=h)

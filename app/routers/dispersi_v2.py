@@ -88,7 +88,8 @@ async def emisi(polutan: Optional[Polutan] = None, sertakan_regional: bool = Fal
 
 class PetaRequest(BaseModel):
     polutan: Polutan = "pm25"
-    mode: Literal["prakiraan", "24_jam"] = "prakiraan"
+    # "maks_24j": rata-rata 24 jam tertinggi selama periode inversi (hanya sertakan="inversi_jam").
+    mode: Literal["prakiraan", "24_jam", "maks_24j"] = "prakiraan"
     jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
     # "pola": pola sebaran relatif 0–1 tanpa hasil inversi. "semua" = nama lama, diperlakukan sebagai "pola".
     # "estimasi": kenaikan kadar terkalibrasi dari faktor emisi AP-42 (saat ini hanya TSP).

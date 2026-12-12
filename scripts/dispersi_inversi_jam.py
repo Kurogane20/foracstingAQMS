@@ -35,6 +35,9 @@ def main() -> None:
     ap.add_argument("--polutan", default="tsp,pm10,pm25")
     ap.add_argument("--parameter", default=None, help="file JSON penimpa parameter")
     ap.add_argument("--keluar", default=str(parameter.DATA_DIR / "hasil_inversi_jam.json"))
+    ap.add_argument("--paksa-maks-24j", action="store_true",
+                    help="hitung peta rata-rata 24 jam tertinggi untuk semua segmen walau belum lolos uji "
+                         "(pemeriksaan internal; API tetap tidak menampilkannya)")
     a = ap.parse_args()
     par = parameter.muat_parameter(a.parameter)
     mulai, selesai = date.fromisoformat(a.mulai), date.fromisoformat(a.selesai)
@@ -56,7 +59,7 @@ def main() -> None:
            for s in stasiun}
     hujan = meteo.muat_hujan_segmen(Path(a.hujan))
     hasil = inversi_jam.jalankan(stasiun, obs, met, hujan, sumber.muat_geojson(a.sumber), par, mulai, selesai,
-                                 polutan=a.polutan.split(","))
+                                 polutan=a.polutan.split(","), paksa_maks_24j=a.paksa_maks_24j)
     hasil["sumber_data_sensor"] = ("basis data" if a.dari_db else f"ekspor CSV {a.csv_dir}") + " (tanpa baris estimasi)"
     for pol, hp in hasil["polutan"].items():
         if "uji_daya_jelas" not in hp:
@@ -78,6 +81,15 @@ def main() -> None:
                   f"{b.get('nmse')} | r {m.get('r')} / {b.get('r')} | perbaikan MAE {v['perbaikan_mae']} "
                   f"CI95 {v['ci95_perbaikan_mae']}{' ✓' if v['lebih_baik'] else ''}")
         print(f"    tanpa uji (1 sensor): segmen {u['segmen_tanpa_uji']}")
+        m24 = hp.get("maks_24j") or {}
+        if m24.get("dihitung"):
+            print(f"  maks 24 jam: {m24['tanggal_wita']} ({m24['jam_cuaca']} jam, {m24['jam_q_diisi_wakil']} diisi Q wakil), "
+                  f"puncak {m24['maks_ug_m3']} µg/m³ vs baku mutu {m24['baku_mutu_ug_m3']}"
+                  f"{' — DIPAKSA, belum lolos uji' if m24.get('dipaksa_tanpa_uji') else ''}")
+            for s in m24["stasiun"]:
+                print(f"    {s['uid']}: model tambang {s['model_tambang_ug_m3']} | ukur rata-rata 24 jam {s['ukur_rata_24j_ug_m3']}")
+        else:
+            print(f"  maks 24 jam: tidak dihitung ({m24.get('alasan')})")
         kl = hp["kelayakan_lapor"]
         print(f"  kelayakan lapor: {'LAYAK, segmen ' + str(kl['segmen_layak']) if kl['layak'] else 'tidak layak'}"
               f"{' — ' + '; '.join(kl['alasan']) if kl['alasan'] else ''}")
