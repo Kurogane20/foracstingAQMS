@@ -6,7 +6,7 @@ Pemakaian:
 
 Untuk tiap stasiun yang punya data angin:
   - ketersediaan jam angin dan porsi jam tenang (< 0,5 m/s);
-  - selisih arah rata-rata terhadap ERA5 (petunjuk salah orientasi baling-baling);
+  - selisih arah rata-rata terhadap ERA5 (petunjuk penanda utara sensor angin tidak lurus utara);
   - kecocokan arah dengan ERA5 setelah selisih itu dikoreksi;
   - kecocokan dengan stasiun AQMS tetangga terdekat yang berangin.
 Selisih terhadap ERA5 hanya petunjuk: koreksi final harus dari pemeriksaan

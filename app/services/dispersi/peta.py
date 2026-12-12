@@ -475,7 +475,8 @@ def _cuaca_stasiun(stasiun: list[dict], perlu: set[str], jam0: int, pakai_simpan
                 out[s["uid"]] = meteo.ambil_prakiraan(s["lat"], s["lon"], c)
                 if pakai_simpanan:
                     _CUACA[k] = out[s["uid"]]
-    return out
+    putar = float(parameter.muat_parameter().get("angin", {}).get("putar_era5_deg", 0.0) or 0.0)
+    return {u: meteo.putar_arah(m, putar) for u, m in out.items()} if putar else out
 
 
 _ACUAN: dict[tuple, float] = {}

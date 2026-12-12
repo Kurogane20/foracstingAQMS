@@ -332,3 +332,25 @@ def test_kernel_stasiun_openpit_menggantikan_elemen_pit():
     pit = inversi.baris_kernel(inversi._kernel_stasiun(st, [k], proj, {**par, "openpit": True}), met, [k], 30.0,
                                {**par, "openpit": True})[0]
     assert biasa > 0 and 0 < pit < biasa
+
+
+# ── Q tetap per jendela waktu ───────────────────────────────────────────────
+
+def test_selesaikan_blok_sama_dengan_selesaikan_satu_jam():
+    A = np.array([[5.0, 0.5], [0.4, 6.0], [2.0, 2.0], [1.0, 3.0]])
+    y = A @ np.array([3.0, 1.5]) + 20.0
+    a = inversi_jam.selesaikan(A, y, True, CFG)
+    b = inversi_jam.selesaikan_blok(A, y, np.ones((4, 1)), CFG)
+    assert np.allclose(a["Q"], b["Q"]) and a["b"] == pytest.approx(b["b"][0]) == pytest.approx(20.0, abs=1e-6)
+
+
+def test_jendela_satu_jam_sama_dengan_per_jam_dan_jendela_harian_memulihkan_q():
+    sis, st = _sistem_sintetis(np.array([8.0, 5.0]), gangguan=3.0)
+    proj = Proyeksi(2.15, 117.45)
+    _, Q1, uji1, _ = inversi_jam.jalankan_polutan(sis, st, proj, {**CFG, "jendela_jam": 1}, 18.5)
+    _, Q24, uji24, _ = inversi_jam.jalankan_polutan(sis, st, proj, {**CFG, "jendela_jam": 24}, 18.5)
+    assert len(uji1) > 0 and len(uji24) > 0
+    # Q harian: satu nilai per hari, lebih stabil daripada per jam
+    harian = Q24[:, 0][np.isfinite(Q24[:, 0])]
+    assert np.median(harian) == pytest.approx(8.0, rel=0.15)
+    assert np.std(harian) < np.nanstd(Q1[:, 0])

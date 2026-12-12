@@ -138,11 +138,15 @@ BAWAAN: dict = {
     "latar_regional_per_jam": True,
     # ── Sumber angin ─────────────────────────────────────────────────────────
     # "era5": ERA5 di lokasi tiap stasiun. "aqms": angin sensor AQMS untuk stasiun
-    # yang tercantum di koreksi_arah_deg (nilai koreksi orientasi baling-baling,
+    # yang tercantum di koreksi_arah_deg (nilai koreksi orientasi sensor angin,
     # 0 bila sudah diperiksa benar); stasiun lain tetap ERA5. Pada Okt 2026 arah
     # angin AQMS antar stasiun berjarak 250–650 m berbeda 70–165°, sehingga
-    # orientasi tiap baling-baling wajib diperiksa sebelum dipakai.
-    "angin": {"sumber": "era5", "tinggi_anemometer_aqms_m": 3.0, "koreksi_arah_deg": {}},
+    # orientasi (penanda utara) tiap sensor angin ultrasonik 2D wajib diperiksa sebelum dipakai.
+    # putar_era5_deg: koreksi bias arah angin model (ERA5 historis dan prakiraan Open-Meteo), searah jarum
+    # jam. Diagnosis 12 Des 2026 (scripts/dispersi_diagnosis_angin.py): uji daya jelas paling baik pada +40°
+    # di dua periode terpisah (4 Agu–3 Nov lokal; 4 Nov–6 Des server). Bawaan 0 sampai dikonfirmasi data angin
+    # stasiun cuaca tambang (butir 4.2).
+    "angin": {"sumber": "era5", "tinggi_anemometer_aqms_m": 3.0, "koreksi_arah_deg": {}, "putar_era5_deg": 0.0},
     # ── Penyaringan jam untuk inversi ────────────────────────────────────────
     "angin_tenang_m_s": 1.0,        # jam dengan u10 di bawah ini dikeluarkan (praktik model Gaussian EPA)
     "hujan_mm_per_jam": 0.5,        # jam ini atau jam sebelumnya ≥ nilai ini → dikeluarkan
@@ -182,6 +186,9 @@ BAWAAN: dict = {
         "maks_residu_relatif": 0.10,
         "pastikan_semua_aktif": True,
         "trim_persen": 5.0,
+        # Q tetap dalam jendela sepanjang ini (jam): 1 = per jam (script tenaga ahli), 24 = per hari WITA,
+        # 168 = per minggu. Latar tetap per jam.
+        "jendela_jam": 1,
         "qc": {"batas_tsp_ug_m3": 5000.0, "k": 5.0, "min_ug_m3": 300.0},
         # Q dipetakan sebagai kadar hanya bila latar + Q lebih tepat daripada latar saja di stasiun yang
         # disisihkan: batas bawah CI95 (bootstrap per hari) perbaikan galat absolut rata-rata > 0.

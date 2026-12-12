@@ -148,7 +148,10 @@ def jalankan_inversi(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fit
 def terapkan_sumber_angin(stasiun: list[dict], obs: dict, met: dict, par: dict):
     """Pilih angin per stasiun menurut parameter. Hasil: (cuaca, keterangan per stasiun)."""
     cfg = par.get("angin", {})
-    ket = {s["uid"]: "ERA5" for s in stasiun}
+    putar = float(cfg.get("putar_era5_deg", 0.0) or 0.0)
+    ket = {s["uid"]: "ERA5" + (f" (arah diputar {putar:+.0f}°)" if putar else "") for s in stasiun}
+    if putar:                                   # koreksi bias arah ERA5 (scripts/dispersi_diagnosis_angin.py)
+        met = {u: meteo.putar_arah(m, putar) for u, m in met.items()}
     if cfg.get("sumber") != "aqms":
         return met, ket
     met = dict(met)
