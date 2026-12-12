@@ -78,6 +78,9 @@ class Kelompok:
     titik: int = 0
     jarak_min_km: float = 0.0       # jarak elemen terdekat ke stasiun mana pun
     z: np.ndarray = None            # elevasi tanah tiap elemen (m, dem.pasang); None = medan datar
+    id_fitur: np.ndarray = None     # indeks fitur (ke `fitur`) tiap elemen
+    cincin: list = None             # cincin luar tiap fitur (list array N×2 m); None untuk garis/titik
+    pit: list = None                # geometri open pit per fitur (openpit.pasang); None = tanpa algoritme pit
 
 
 def _di_dalam(px: np.ndarray, py: np.ndarray, cincin: np.ndarray) -> np.ndarray:
@@ -156,13 +159,14 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
         par_j = par["jenis"][jenis]
         if geom["type"] in ("Polygon", "MultiPolygon"):
             polys = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
-            ex, ey, luas = [], [], 0.0
+            ex, ey, luas, luar = [], [], 0.0, []
             for poly in polys:
                 cincin = []
                 for ring in poly:
                     a = np.asarray(ring, dtype=float)
                     x, y = proj.ke_meter(a[:, 1], a[:, 0])
                     cincin.append(np.column_stack([x, y]))
+                luar.append(cincin[0])
                 px, py = _pecah_poligon(cincin, sel_m)
                 ex.append(px)
                 ey.append(py)
@@ -172,6 +176,7 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
             sy0 = np.full(len(ex), sel_m / 4.3)
             ukuran = ("luas", luas / 1e4)
         elif geom["type"] in ("LineString", "MultiLineString"):
+            luar = None
             lines = geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]
             parts = []
             for ln in lines:
@@ -184,6 +189,7 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
             sy0 = np.full(len(ex), lebar_sy0)
             ukuran = ("panjang", float(w.sum()) / 1000.0)
         elif geom["type"] in ("Point", "MultiPoint"):
+            luar = None
             pts = geom["coordinates"] if geom["type"] == "MultiPoint" else [geom["coordinates"]]
             a = np.asarray(pts, dtype=float)
             ex, ey = proj.ke_meter(a[:, 1], a[:, 0])
@@ -205,8 +211,10 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
         k = kumpul.setdefault(kunci, {
             "wilayah": f"Segmen {terdekat['segmen']} ({terdekat['site']})", "jenis": jenis,
             "fitur": [], "e": [], "n": [], "w": [], "sy0": [], "luas": 0.0, "panjang": 0.0, "titik": 0,
-            "dmin": math.inf, "par": par_j,
+            "dmin": math.inf, "par": par_j, "idf": [], "cincin": [],
         })
+        k["idf"].append(np.full(len(ex), len(k["fitur"]), dtype=int))
+        k["cincin"].append(luar)
         k["fitur"].append(str(p.get("nama") or p.get("id")))
         k["e"].append(ex)
         k["n"].append(ey)
@@ -232,6 +240,7 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
             h=np.full(n, k["par"]["tinggi_pelepasan_m"]),
             luas_ha=round(k["luas"], 1), panjang_km=round(k["panjang"], 2), titik=k["titik"],
             jarak_min_km=round(k["dmin"] / 1000.0, 2),
+            id_fitur=np.concatenate(k["idf"]), cincin=k["cincin"],
         ))
     return hasil
 

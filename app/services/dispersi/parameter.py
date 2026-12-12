@@ -168,6 +168,8 @@ BAWAAN: dict = {
         "rumus": "miring_tanpa_pantulan",
         # Tinggi plume mengikuti medan (dem.py) bila data/dispersi/dem.npz ada; seperti script tenaga ahli.
         "pakai_dem": True,
+        # Algoritme open pit EPA ISC3/AERMOD (openpit.py) untuk sumber pit; butuh DEM yang memuat dasar pit.
+        "openpit": True,
         "psd": {"tsp": [[1.44, 0.15], [4.37, 0.19], [8.08, 0.17], [12.04, 0.49]],
                 "pm10": [[1.44, 0.294], [3.82, 0.294], [7.64, 0.412]],
                 "pm25": [[0.58, 0.267], [1.53, 0.467], [2.25, 0.267]]},
@@ -199,6 +201,8 @@ ASUMSI: dict = {
                                      "ada sensor bersih",
     "inversi_jam.pakai_dem": "terrain-following saja (He = H + z_sumber − z_reseptor ≥ 0); bukit tidak menahan plume; "
                              "DEMNAS + Copernicus GLO-30 adalah model permukaan (pohon ikut terbaca)",
+    "inversi_jam.openpit": "OPENPIT ISC3/AERMOD (α 0,029; Ae dari kedalaman relatif); pit tidak beraturan didekati "
+                           "dengan L·W = luas dan sumbu dari sebaran elemen; bagian hulu seluas Ae dari elemen pit",
     "inversi_jam.rumus": "tanpa pantulan tanah (r = 0) mengikuti script tenaga ahli; masih perlu konfirmasi ahli",
     "polutan.*.diameter_um": "nilai usulan disetujui tenaga ahli; menunggu distribusi ukuran dari klien (butir 3.1)",
     "jenis.*.densitas_kg_m3": "nilai usulan disetujui tenaga ahli; menunggu isian klien (butir 3.1)",

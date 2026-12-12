@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 import numpy as np
 from scipy.optimize import lsq_linear, nnls
 
-from app.services.dispersi import dem, inversi, mutu_data, parameter, sumber, validasi
+from app.services.dispersi import dem, inversi, openpit, mutu_data, parameter, sumber, validasi
 from app.services.dispersi.sumber import Kelompok, Proyeksi
 
 
@@ -358,12 +358,17 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
     stasiun = [dict(s) for s in stasiun if obs.get(s["uid"])]     # salinan: z_dem tidak bocor ke sumber.STASIUN
     met, sumber_angin = terapkan_sumber_angin(stasiun, obs, met, par)
     kel = sumber.susun_kelompok(fitur, PROYEKSI, par, par["ukuran_sel_inversi_m"], stasiun=stasiun)
-    topo = None
+    topo, pit_info = None, None
     d_dem = dem.muat() if cfg.get("pakai_dem") else None
     if d_dem is not None:
         topo = dem.pasang(kel, stasiun, PROYEKSI, d_dem)
         par = {**par, "pakai_dem": True}
         log(f"Topografi: {topo['sumber']}, {topo['elemen_berelevasi_persen']}% elemen berelevasi")
+        if cfg.get("openpit"):
+            pit_info = openpit.pasang(kel, PROYEKSI, d_dem)
+            par = {**par, "openpit": True}
+            log(f"Open pit: {len(pit_info)} pit, kedalaman efektif "
+                + ", ".join(f"{v['dalam_efektif_m']}" for v in pit_info.values()) + " m")
     elif cfg.get("pakai_dem"):
         log("Topografi: data/dispersi/dem.npz belum ada (scripts/dispersi_impor_dem.py) → medan datar")
     log(f"Kelompok sumber: {len(kel)} | stasiun: {len(stasiun)} | pencilan dibuang: {len(pencilan)} jam-stasiun")
@@ -373,7 +378,7 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
         "dibuat": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "periode": {"mulai": str(mulai), "selesai": str(selesai)},
         "parameter": cfg, "rumus": cfg["rumus"], "sumber_angin": sumber_angin,
-        "topografi": topo,
+        "topografi": topo, "openpit": pit_info,
         "asumsi": {k: v for k, v in parameter.ASUMSI.items() if k.startswith("inversi_jam") or k.startswith("jenis")},
         "stasiun": [{k: s[k] for k in ("uid", "nama", "lat", "lon", "segmen", "site")} for s in stasiun],
         "kelompok": [{"kunci": k.kunci, "segmen": segmen_kunci(k.kunci), "jenis": k.jenis} for k in kel],
@@ -493,6 +498,9 @@ def maks_24j(polutan: str, jam_q: np.ndarray, Q: np.ndarray, kelompok_inv: list[
     if d_dem is not None:
         dem.pasang(kel, [], proj, d_dem)
         p["pakai_dem"] = True
+        if cfg.get("openpit"):
+            openpit.pasang(kel, proj, d_dem)
+            p["openpit"] = True
     psd = [tuple(x) for x in cfg["psd"][polutan]]
     idx_kel = {k: i for i, k in enumerate(kelompok_inv)}
     seg_kel = np.array([segmen_kunci(k) for k in kelompok_inv])
