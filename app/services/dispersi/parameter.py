@@ -166,6 +166,8 @@ BAWAAN: dict = {
     # "Mekanisme Model Inversi"): diameter µm, fraksi massa. Rumus tanpa pantulan tanah = r 0 di script.
     "inversi_jam": {
         "rumus": "miring_tanpa_pantulan",
+        # Tinggi plume mengikuti medan (dem.py) bila data/dispersi/dem.npz ada; seperti script tenaga ahli.
+        "pakai_dem": True,
         "psd": {"tsp": [[1.44, 0.15], [4.37, 0.19], [8.08, 0.17], [12.04, 0.49]],
                 "pm10": [[1.44, 0.294], [3.82, 0.294], [7.64, 0.412]],
                 "pm25": [[0.58, 0.267], [1.53, 0.467], [2.25, 0.267]]},
@@ -182,6 +184,10 @@ BAWAAN: dict = {
         # Q dipetakan sebagai kadar hanya bila latar + Q lebih tepat daripada latar saja di stasiun yang
         # disisihkan: batas bawah CI95 (bootstrap per hari) perbaikan galat absolut rata-rata > 0.
         "uji": {"ulangan_bootstrap": 1000, "min_baris": 200},
+        # Peta rata-rata 24 jam tertinggi selama periode inversi (max_24h script, untuk baku mutu 24 jam).
+        # Hanya untuk segmen yang lolos uji, kecuali dipaksa (scripts/dispersi_inversi_jam.py --paksa-maks-24j).
+        "maks_24j": {"hitung": True, "min_jam_harian": 18, "langkah_saring_m": 1000.0, "langkah_m": 300.0,
+                     "kandidat": 3, "tepi_km": 5.0, "ambang_ug_m3": 1.0},
     },
 }
 
@@ -191,6 +197,8 @@ ASUMSI: dict = {
                        "laboratorium klien (butir 3.2 'tidak tersedia')",
     "inversi_jam.latar_tetap_ug_m3": "18,5 µg/m³ dari script tenaga ahli, sama untuk semua polutan; dipakai bila tidak "
                                      "ada sensor bersih",
+    "inversi_jam.pakai_dem": "terrain-following saja (He = H + z_sumber − z_reseptor ≥ 0); bukit tidak menahan plume; "
+                             "DEMNAS + Copernicus GLO-30 adalah model permukaan (pohon ikut terbaca)",
     "inversi_jam.rumus": "tanpa pantulan tanah (r = 0) mengikuti script tenaga ahli; masih perlu konfirmasi ahli",
     "polutan.*.diameter_um": "nilai usulan disetujui tenaga ahli; menunggu distribusi ukuran dari klien (butir 3.1)",
     "jenis.*.densitas_kg_m3": "nilai usulan disetujui tenaga ahli; menunggu isian klien (butir 3.1)",

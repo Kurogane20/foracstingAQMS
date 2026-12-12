@@ -23,6 +23,10 @@ Yang memakai komponen sistem kita (bukan salinan script):
   - Kernel plume = fisika.konsentrasi_per_q dengan rumus `inversi_jam.rumus` (bawaan tanpa pantulan tanah,
     sama dengan r = 0 di script), sebaran ukuran partikel `inversi_jam.psd`, densitas per jenis sumber.
   - Cuaca, kelas stabilitas, dan penolakan jam (hujan, angin tenang, peledakan) = inversi.susun_sistem.
+  - Topografi (inversi_jam.pakai_dem): tinggi plume mengikuti medan dari data/dispersi/dem.npz (dem.py,
+    DEMNAS + Copernicus GLO-30), He = max(H + z_sumber − z_reseptor, 0), seperti script.
+  - Peta rata-rata 24 jam tertinggi (maks_24j, script v0.9 max_24h) dihitung saat inversi, hanya untuk
+    segmen yang lolos uji; ditampilkan lewat /peta mode "maks_24j".
   - "Terpapar" untuk memilih sensor bersih = plume model ≥ min_A dari kelompok mana pun (script memakai
     kriteria geometris 2σy dan ≤ 3 km; keduanya menandai sensor di dalam plume).
 
@@ -39,7 +43,7 @@ from datetime import datetime, timezone
 import numpy as np
 from scipy.optimize import lsq_linear, nnls
 
-from app.services.dispersi import inversi, mutu_data, parameter, sumber, validasi
+from app.services.dispersi import dem, inversi, mutu_data, parameter, sumber, validasi
 from app.services.dispersi.sumber import Kelompok, Proyeksi
 
 
@@ -92,6 +96,7 @@ def susun_sistem_psd(polutan: str, stasiun: list[dict], obs: dict, met: dict, hu
     for d, f in cfg["psd"][polutan]:
         p = copy.deepcopy(par)
         p["rumus"] = cfg["rumus"]
+        p["pakai_dem"] = bool(par.get("pakai_dem"))
         p["polutan"][polutan]["diameter_um"] = float(d)
         s = inversi.susun_sistem(polutan, stasiun, obs, met, hujan, kelompok, proj, p)
         if sis is None:
@@ -343,16 +348,24 @@ def uji_daya_jelas(uji: list[tuple], stasiun: list[dict], kriteria: dict, cfg: d
 # ── Seluruh alur ─────────────────────────────────────────────────────────────
 
 def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list[dict], par: dict,
-             mulai, selesai, polutan: list[str] | None = None, log=print) -> dict:
+             mulai, selesai, polutan: list[str] | None = None, log=print, paksa_maks_24j: bool = False) -> dict:
     from app.services.dispersi.jalankan import PROYEKSI, terapkan_sumber_angin
 
     cfg = par["inversi_jam"]
     polutan = polutan or list(par["polutan"])
     obs, dikecualikan = mutu_data.saring(obs)
     obs, pencilan = qc_pencilan(obs, cfg)
-    stasiun = [s for s in stasiun if obs.get(s["uid"])]
+    stasiun = [dict(s) for s in stasiun if obs.get(s["uid"])]     # salinan: z_dem tidak bocor ke sumber.STASIUN
     met, sumber_angin = terapkan_sumber_angin(stasiun, obs, met, par)
     kel = sumber.susun_kelompok(fitur, PROYEKSI, par, par["ukuran_sel_inversi_m"], stasiun=stasiun)
+    topo = None
+    d_dem = dem.muat() if cfg.get("pakai_dem") else None
+    if d_dem is not None:
+        topo = dem.pasang(kel, stasiun, PROYEKSI, d_dem)
+        par = {**par, "pakai_dem": True}
+        log(f"Topografi: {topo['sumber']}, {topo['elemen_berelevasi_persen']}% elemen berelevasi")
+    elif cfg.get("pakai_dem"):
+        log("Topografi: data/dispersi/dem.npz belum ada (scripts/dispersi_impor_dem.py) → medan datar")
     log(f"Kelompok sumber: {len(kel)} | stasiun: {len(stasiun)} | pencilan dibuang: {len(pencilan)} jam-stasiun")
     hasil = {
         "versi": "inversi-per-jam-1",
@@ -360,6 +373,7 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
         "dibuat": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "periode": {"mulai": str(mulai), "selesai": str(selesai)},
         "parameter": cfg, "rumus": cfg["rumus"], "sumber_angin": sumber_angin,
+        "topografi": topo,
         "asumsi": {k: v for k, v in parameter.ASUMSI.items() if k.startswith("inversi_jam") or k.startswith("jenis")},
         "stasiun": [{k: s[k] for k in ("uid", "nama", "lat", "lon", "segmen", "site")} for s in stasiun],
         "kelompok": [{"kunci": k.kunci, "segmen": segmen_kunci(k.kunci), "jenis": k.jenis} for k in kel],
@@ -373,9 +387,22 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
             continue
         jam_u, Q, uji, status = jalankan_polutan(sis, stasiun, PROYEKSI, cfg, cfg["latar_tetap_ug_m3"][pol])
         ujian = uji_daya_jelas(uji, stasiun, par["kriteria"], cfg)
+        emisi = ringkas_q(Q, kel, cfg["trim_persen"])
+        m24 = {"dihitung": False, "alasan": "dimatikan (inversi_jam.maks_24j.hitung)"}
+        if cfg["maks_24j"]["hitung"]:
+            segmen = ujian["segmen_layak"] or (sorted({s["segmen"] for s in stasiun}) if paksa_maks_24j else [])
+            if not segmen:
+                m24 = {"dihitung": False, "alasan": "belum ada segmen yang lolos uji daya jelas"}
+            else:
+                t0 = int(datetime(mulai.year, mulai.month, mulai.day, tzinfo=timezone.utc).timestamp())
+                t1 = int(datetime(selesai.year, selesai.month, selesai.day, tzinfo=timezone.utc).timestamp()) + 86400
+                q_wakil = np.array([e["q_wakil_g_s"] if e["q_wakil_g_s"] is not None else np.nan for e in emisi])
+                m24 = maks_24j(pol, jam_u, Q, sis.kelompok, q_wakil, segmen, fitur, stasiun, obs, met, par,
+                               PROYEKSI, t0, t1, log)
+                m24["dipaksa_tanpa_uji"] = not ujian["segmen_layak"]
         hasil["polutan"][pol] = {
             "jam": int(len(jam_u)), "jam_ditolak": sis.alasan_ditolak, "status_per_segmen": status,
-            "emisi": ringkas_q(Q, kel, cfg["trim_persen"]),
+            "emisi": emisi, "maks_24j": m24,
             "q_per_jam": {"jam": [int(j) for j in jam_u], "kelompok": sis.kelompok,
                           "q_g_s": [[_bulat(v, 3) for v in baris] for baris in Q]},
             "uji_daya_jelas": ujian,
@@ -419,6 +446,129 @@ def jalankan_dari_db(mulai, selesai, keluar=None, log=lambda *_: None) -> dict:
 def ringkasan(hasil: dict, per_jam: bool = False) -> dict:
     """Hasil untuk API; Q per jam hanya bila diminta (besar)."""
     out = {k: v for k, v in hasil.items() if k != "polutan"}
-    out["polutan"] = {pol: ({k: v for k, v in hp.items() if per_jam or k != "q_per_jam"})
-                      for pol, hp in hasil["polutan"].items()}
+    out["polutan"] = {}
+    for pol, hp in hasil["polutan"].items():
+        d = {k: v for k, v in hp.items() if per_jam or k != "q_per_jam"}
+        m = d.get("maks_24j")
+        if m and "grid" in m and (not per_jam or m.get("dipaksa_tanpa_uji")):
+            d["maks_24j"] = {k: v for k, v in m.items() if k != "grid"}   # grid lewat /peta mode maks_24j
+        out["polutan"][pol] = d
     return out
+
+
+# ── Peta rata-rata 24 jam tertinggi (max_24h script tenaga ahli, v0.9 [1]–[4]) ─
+
+BAKU_MUTU_24J = {"tsp": 230.0, "pm10": 75.0, "pm25": 55.0}     # PP 22/2021 Lampiran VII, µg/m³
+
+
+def _q_jam_terisi(Q: np.ndarray, seg_kel: np.ndarray, q_wakil: np.ndarray) -> np.ndarray:
+    """Q per jam untuk peta harian: jam tanpa Q di seluruh segmen diisi Q wakil (script: isi_q_24h
+    'trimmed_mean'); sumber tak teridentifikasi pada jam yang segmennya punya Q dianggap 0."""
+    out = np.nan_to_num(Q.copy(), nan=0.0)
+    for sg in np.unique(seg_kel):
+        kol = seg_kel == sg
+        kosong = ~np.isfinite(Q[:, kol]).any(axis=1)
+        out[np.ix_(kosong, kol)] = np.nan_to_num(q_wakil[kol], nan=0.0)
+    return out
+
+
+def maks_24j(polutan: str, jam_q: np.ndarray, Q: np.ndarray, kelompok_inv: list[str], q_wakil: np.ndarray,
+             segmen: list[int], fitur: list[dict], stasiun: list[dict], obs: dict, met: dict, par: dict,
+             proj: Proyeksi, t0: int, t1: int, log=print) -> dict:
+    """Hari (tanggal WITA) dengan kadar rata-rata 24 jam tertinggi di peta, dari Q per jam.
+
+    Penyaringan di grid kasar (cfg maks_24j.langkah_saring_m) untuk semua hari, lalu `kandidat` hari teratas
+    dihitung ulang di grid halus; hari dengan jam cuaca < min_jam_harian dilewati. Peta = sumbangan sumber
+    saja (tanpa latar). Kadar peta di titik stasiun dibandingkan dengan rata-rata harian terukur."""
+    from app.services.dispersi import peta
+
+    cfg = par["inversi_jam"]
+    k24 = cfg["maks_24j"]
+    p = copy.deepcopy(par)
+    p["rumus"] = cfg["rumus"]
+    kel = [k for k in peta.kelompok_peta(fitur, p, stasiun, proj) if segmen_kunci(k.kunci) in segmen]
+    if not kel:
+        return {"dihitung": False, "alasan": "tidak ada kelompok sumber di segmen yang dipetakan"}
+    d_dem = dem.muat() if cfg.get("pakai_dem") else None
+    if d_dem is not None:
+        dem.pasang(kel, [], proj, d_dem)
+        p["pakai_dem"] = True
+    psd = [tuple(x) for x in cfg["psd"][polutan]]
+    idx_kel = {k: i for i, k in enumerate(kelompok_inv)}
+    seg_kel = np.array([segmen_kunci(k) for k in kelompok_inv])
+    Qf = _q_jam_terisi(Q, seg_kel, q_wakil)
+    baris_q = {int(j): i for i, j in enumerate(jam_q)}
+    utc = par["utc_offset_jam"]
+
+    def q_jam(j: int) -> dict:
+        r = baris_q.get(j)
+        q = Qf[r] if r is not None else np.nan_to_num(q_wakil, nan=0.0)
+        return {k.kunci: {"q": float(q[idx_kel[k.kunci]])} for k in kel
+                if k.kunci in idx_kel and q[idx_kel[k.kunci]] > 0}
+
+    def jam_hari():
+        hari: dict = {}
+        for j in range(t0, t1, 3600):
+            met_j = {u: c[j] for u, c in met.items() if j in c}
+            if met_j:
+                tgl = datetime.fromtimestamp(j + utc * 3600, timezone.utc).date().isoformat()
+                hari.setdefault(tgl, []).append((j, met_j))
+        return hari
+
+    def medan_hari(jams, ge, gn, zg, per_kel=None):
+        jumlah = np.zeros(len(ge))
+        for j, met_j in jams:
+            qp = q_jam(j)
+            if qp:
+                m, _ = peta.medan_psd(kel, qp, met_j, stasiun, proj, p, psd, ge, gn, per_kelompok=per_kel, zg=zg)
+                jumlah += m
+        return jumlah / len(jams)
+
+    def grid(langkah):
+        ge, gn = peta.grid_untuk(kel, langkah, k24["tepi_km"] * 1000.0)
+        lat, lon = proj.ke_derajat(ge, gn)
+        return ge, gn, lat, lon, (d_dem.elevasi(lat, lon) if d_dem is not None else None)
+
+    hari = jam_hari()
+    sah = {t: v for t, v in hari.items() if len(v) >= k24["min_jam_harian"]}
+    if not sah:
+        return {"dihitung": False, "alasan": f"tidak ada hari dengan ≥ {k24['min_jam_harian']} jam cuaca"}
+    ge, gn, *_ , zg = grid(k24["langkah_saring_m"])
+    saring = {t: float(medan_hari(v, ge, gn, zg).max()) for t, v in sorted(sah.items())}
+    calon = sorted(saring, key=saring.get, reverse=True)[:k24["kandidat"]]
+    log(f"  maks 24 jam {polutan}: {len(sah)} hari sah dari {len(hari)}; kandidat {calon}")
+
+    ge, gn, lat, lon, zg = grid(k24["langkah_m"])
+    xs, ys = np.array([proj.ke_meter(s["lat"], s["lon"]) for s in stasiun], dtype=float).T
+    ge_all, gn_all = np.concatenate([ge, xs]), np.concatenate([gn, ys])
+    zg_all = None if zg is None else np.concatenate([zg, [s.get("z_dem", np.nan) for s in stasiun]])
+    terbaik = None
+    for t in calon:
+        per_kel: dict = {}
+        f = medan_hari(sah[t], ge_all, gn_all, zg_all, per_kel)
+        if terbaik is None or f[:len(ge)].max() > terbaik[1][:len(ge)].max():
+            terbaik = (t, f, per_kel)
+    tgl, f, per_kel = terbaik
+    n = len(sah[tgl])
+    medan, di_stasiun = f[:len(ge)], f[len(ge):]
+    jam_tgl = [j for j, _ in sah[tgl]]
+    n_isi = sum(1 for j in jam_tgl if j not in baris_q or not np.isfinite(Q[baris_q[j]]).any())
+    stasiun_banding = []
+    for i, s in enumerate(stasiun):
+        nilai = [obs.get(s["uid"], {}).get(j, {}).get(polutan) for j in jam_tgl]
+        nilai = [v for v in nilai if v is not None and np.isfinite(v)]
+        stasiun_banding.append({"uid": s["uid"], "segmen": s["segmen"], "model_tambang_ug_m3": _bulat(di_stasiun[i], 1),
+                                "ukur_rata_24j_ug_m3": _bulat(np.mean(nilai), 1) if len(nilai) >= k24["min_jam_harian"] else None,
+                                "jam_ukur": len(nilai)})
+    m = medan >= k24["ambang_ug_m3"]
+    bm = BAKU_MUTU_24J.get(polutan)
+    return {
+        "dihitung": True, "tanggal_wita": tgl, "jam_cuaca": n, "jam_q_diisi_wakil": int(n_isi),
+        "hari_sah": len(sah), "hari_total": len(hari), "segmen": segmen,
+        "maks_ug_m3": _bulat(medan.max(), 1), "baku_mutu_ug_m3": bm,
+        "melebihi_baku_mutu": bool(bm is not None and medan.max() > bm),
+        "maks_harian_saring": {t: _bulat(v, 1) for t, v in saring.items()},
+        "puncak_per_kelompok": {k: _bulat(float(v[:len(ge)].max()) / n, 1) for k, v in per_kel.items()},
+        "stasiun": stasiun_banding, "langkah_m": k24["langkah_m"], "ambang_ug_m3": k24["ambang_ug_m3"],
+        "grid": [[round(float(a), 5), round(float(b), 5), round(float(v), 1)] for a, b, v in zip(lat[m], lon[m], medan[m])],
+    }

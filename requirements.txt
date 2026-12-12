@@ -10,3 +10,4 @@ python-dotenv==1.0.1
 joblib==1.4.2
 optuna>=3.6
 httpx==0.27.0
+pillow>=10.0       # impor DEM GeoTIFF (scripts/dispersi_impor_dem.py)
