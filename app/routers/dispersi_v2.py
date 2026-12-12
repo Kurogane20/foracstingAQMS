@@ -88,13 +88,15 @@ async def emisi(polutan: Optional[Polutan] = None, sertakan_regional: bool = Fal
 
 class PetaRequest(BaseModel):
     polutan: Polutan = "pm25"
-    # "maks_24j": rata-rata 24 jam tertinggi selama periode inversi (hanya sertakan="inversi_jam").
+    # "maks_24j": rata-rata 24 jam tertinggi selama periode inversi (hanya sertakan="inversi_jam[_indikatif]").
     mode: Literal["prakiraan", "24_jam", "maks_24j"] = "prakiraan"
     jam_ke_depan: list[int] = Field(default_factory=lambda: list(range(7)))
     # "pola": pola sebaran relatif 0–1 tanpa hasil inversi. "semua" = nama lama, diperlakukan sebagai "pola".
     # "estimasi": kenaikan kadar terkalibrasi dari faktor emisi AP-42 (saat ini hanya TSP).
     # "inversi_jam": kadar dari Q wakil inversi per jam per segmen (metode tenaga ahli), bila lolos uji.
-    sertakan: Literal["teridentifikasi", "pola", "estimasi", "inversi_jam", "semua"] = "teridentifikasi"
+    # "inversi_jam_indikatif": sama, tetapi selama belum lolos uji memetakan semua segmen, ditandai indikatif.
+    sertakan: Literal["teridentifikasi", "pola", "estimasi", "inversi_jam", "inversi_jam_indikatif",
+                      "semua"] = "teridentifikasi"
     langkah_m: float = Field(default=300.0, ge=100.0, le=2000.0)
     ambang_ug: float = Field(default=1.0, ge=0.0)
     # False: jawab 202 bila peta jam ini belum dihitung (hitungan dimulai di latar) daripada menunggu
@@ -131,12 +133,14 @@ async def buat_peta(body: PetaRequest):
     dikalikan faktor kalibrasi terhadap AQMS; hanya polutan yang sudah terkalibrasi (TSP), lainnya 422.
     sertakan="inversi_jam": kadar dari inversi per jam per segmen (metode tenaga ahli); hanya segmen yang
     lolos uji stasiun disisihkan, selain itu peta kosong dengan peringatan.
+    sertakan="inversi_jam_indikatif": selama belum lolos uji, semua segmen yang punya Q dipetakan dan
+    ditandai indikatif (label, peringatan, "indikatif": true); mode maks_24j memakai hasil paksaan.
     """
     if any(h < 0 or h > 47 for h in body.jam_ke_depan):
         raise HTTPException(status_code=422, detail="jam_ke_depan harus 0–47")
     if body.sertakan == "teridentifikasi":
         _hasil_atau_404()
-    if body.sertakan == "inversi_jam":
+    if body.sertakan in ("inversi_jam", "inversi_jam_indikatif"):
         _hasil_jam_atau_404()
     try:
         if not body.tunggu:

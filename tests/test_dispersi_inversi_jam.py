@@ -112,9 +112,9 @@ def _hasil_jam(layak=True):
                                                     "segmen_layak": [1] if layak else []}}}}
 
 
-def _peta(hasil, monkeypatch):
+def _peta(hasil, monkeypatch, sertakan="inversi_jam"):
     from tests.test_dispersi_peta import SEKARANG, _cuaca, _kotak
-    return peta.peta_prakiraan("tsp", [0], "inversi_jam", 300.0, 0.0, hasil=hasil, fitur=[_kotak(2.150, 117.455)],
+    return peta.peta_prakiraan("tsp", [0], sertakan, 300.0, 0.0, hasil=hasil, fitur=[_kotak(2.150, 117.455)],
                                cuaca={**_cuaca(), "S2": _cuaca()["S1"]}, sekarang=SEKARANG)
 
 
@@ -354,3 +354,27 @@ def test_jendela_satu_jam_sama_dengan_per_jam_dan_jendela_harian_memulihkan_q():
     harian = Q24[:, 0][np.isfinite(Q24[:, 0])]
     assert np.median(harian) == pytest.approx(8.0, rel=0.15)
     assert np.std(harian) < np.nanstd(Q1[:, 0])
+
+
+def test_peta_inversi_jam_indikatif_memetakan_walau_tidak_layak(monkeypatch):
+    out = _peta(_hasil_jam(False), monkeypatch, "inversi_jam_indikatif")
+    assert out["indikatif"] is True and out["label"] == "inversi per jam (indikatif)"
+    assert out["kelompok"][0]["q"] == 2.0 and out["kelompok"][0]["status"] == "indikatif"
+    assert out["frames"][0]["maks"] > 0 and out["peringatan"][0].startswith("INDIKATIF")
+    # Bila layak, pilihan indikatif sama dengan peta biasa (tanpa tanda indikatif)
+    biasa = _peta(_hasil_jam(True), monkeypatch)
+    sama = _peta(_hasil_jam(True), monkeypatch, "inversi_jam_indikatif")
+    assert sama["indikatif"] is False and sama["frames"][0]["maks"] == biasa["frames"][0]["maks"]
+
+
+def test_peta_maks_24j_paksaan_tampil_hanya_untuk_indikatif():
+    h = _hasil_jam(False)
+    h["polutan"]["tsp"]["maks_24j"] = {
+        "dihitung": True, "dipaksa_tanpa_uji": True, "tanggal_wita": "2026-11-02", "jam_cuaca": 24,
+        "jam_q_diisi_wakil": 3, "maks_ug_m3": 300.0, "baku_mutu_ug_m3": 230.0, "melebihi_baku_mutu": True,
+        "stasiun": [{"uid": "S1"}], "maks_harian_saring": {}, "puncak_per_kelompok": {}, "grid": [[2.15, 117.45, 300.0]]}
+    assert peta.peta_prakiraan("tsp", None, "inversi_jam", mode="maks_24j", hasil=h)["frames"] == []
+    out = peta.peta_prakiraan("tsp", None, "inversi_jam_indikatif", mode="maks_24j", hasil=h)
+    assert out["indikatif"] and out["frames"][0]["maks"] == 300.0
+    assert out["melebihi_baku_mutu"] is None            # tidak ada penilaian baku mutu dari model yang belum lolos
+    assert "INDIKATIF" in out["peringatan"][1]

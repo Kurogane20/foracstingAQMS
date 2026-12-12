@@ -27,6 +27,9 @@ Empat pilihan `sertakan`:
     stasiun yang disisihkan); selama uji gagal, peta kosong dengan peringatan.
     mode "maks_24j" (hanya untuk "inversi_jam"): hari dengan rata-rata 24 jam tertinggi selama periode
     inversi, dihitung saat inversi (inversi_jam.maks_24j) dan dibandingkan dengan baku mutu 24 jam.
+  - "inversi_jam_indikatif": sama dengan "inversi_jam", tetapi selama belum lolos uji memetakan Q wakil
+    semua segmen yang punya Q (termasuk segmen satu sensor yang tidak bisa diuji), ditandai indikatif.
+    Peta 24 jam tertinggi memakai hasil paksaan (scripts/dispersi_inversi_jam.py --paksa-maks-24j).
 """
 from __future__ import annotations
 
@@ -72,12 +75,26 @@ def pilih_q(hasil: dict, polutan: str, sertakan: str) -> dict[str, dict]:
     return out
 
 
-def pilih_q_jam(hasil: dict, polutan: str) -> dict[str, dict]:
-    """Q wakil hasil inversi per jam, hanya kelompok di segmen yang lolos uji daya jelas."""
+SERTAKAN_JAM = ("inversi_jam", "inversi_jam_indikatif")
+
+
+def indikatif_jam(hasil: dict | None, polutan: str, sertakan: str) -> bool:
+    """True bila peta inversi per jam ditampilkan tanpa lolos uji (pilihan indikatif, model belum layak)."""
+    kl = (((hasil or {}).get("polutan") or {}).get(polutan) or {}).get("kelayakan_lapor") or {}
+    return sertakan == "inversi_jam_indikatif" and not kl.get("layak")
+
+
+def pilih_q_jam(hasil: dict, polutan: str, indikatif: bool = False) -> dict[str, dict]:
+    """Q wakil hasil inversi per jam, hanya kelompok di segmen yang lolos uji daya jelas. indikatif=True:
+    selama belum lolos uji, semua kelompok dengan Q wakil > 0 (peta ditandai indikatif)."""
     hp = hasil["polutan"].get(polutan) or {}
     kl = hp.get("kelayakan_lapor") or {}
     if not kl.get("layak"):
-        return {}
+        if not indikatif:
+            return {}
+        return {e["kelompok"]: {"q": float(e["q_wakil_g_s"]), "status": "indikatif", "segmen": e["segmen"],
+                                "n_jam": e["n_jam"], "q_median_g_s": e.get("q_median_g_s"), "q_p95_g_s": e.get("q_p95_g_s")}
+                for e in hp.get("emisi", []) if e.get("q_wakil_g_s") and e["q_wakil_g_s"] > 0}
     segmen = set(kl.get("segmen_layak") or [])
     return {e["kelompok"]: {"q": float(e["q_wakil_g_s"]), "status": "inversi_jam", "segmen": e["segmen"],
                             "n_jam": e["n_jam"], "q_median_g_s": e.get("q_median_g_s"), "q_p95_g_s": e.get("q_p95_g_s")}
@@ -85,23 +102,27 @@ def pilih_q_jam(hasil: dict, polutan: str) -> dict[str, dict]:
             if e["segmen"] in segmen and e.get("q_wakil_g_s") and e["q_wakil_g_s"] > 0}
 
 
-def _peringatan_jam(hasil: dict, polutan: str, q_pakai: dict) -> list[str]:
+def _peringatan_jam(hasil: dict, polutan: str, q_pakai: dict, indikatif: bool = False) -> list[str]:
     hp = hasil["polutan"].get(polutan) or {}
     u = hp.get("uji_daya_jelas") or {}
     s = u.get("semua") or {}
     angka = lambda x: "-" if x is None else f"{x:+.1f}".replace(".", ",")
-    w = [f"Laju emisi dari inversi per jam per segmen (metode tenaga ahli) periode {hasil['periode']['mulai']}–"
+    w = ["INDIKATIF: model belum lolos uji daya jelas; peta memakai laju emisi semua segmen yang punya Q, termasuk "
+         "segmen satu sensor yang tidak bisa diuji. Nilai tidak untuk dilaporkan atau dibandingkan dengan baku mutu."
+         ] if indikatif else []
+    w += [f"Laju emisi dari inversi per jam per segmen (metode tenaga ahli) periode {hasil['periode']['mulai']}–"
          f"{hasil['periode']['selesai']}; peta memakai Q wakil (rata-rata terpangkas P5–P95) tiap kelompok sumber."]
     if s:
         lo, hi = s.get("ci95_perbaikan_mae") or [None, None]
         w.append(f"Uji stasiun yang disisihkan ({s['n']} jam-stasiun): dibanding latar saja, galat rata-rata berubah "
                  f"{angka(s.get('perbaikan_mae'))} µg/m³ (CI95 {angka(lo)} s.d. {angka(hi)}; positif = Q membantu).")
     if u.get("segmen_tanpa_uji"):
-        w.append("Segmen dengan satu sensor tidak bisa diuji dan tidak dipetakan: "
-                 + ", ".join(str(x) for x in u["segmen_tanpa_uji"]) + ".")
+        w.append("Segmen dengan satu sensor tidak bisa diuji" + (" (ikut dipetakan, indikatif): " if indikatif
+                 else " dan tidak dipetakan: ") + ", ".join(str(x) for x in u["segmen_tanpa_uji"]) + ".")
     kl = hp.get("kelayakan_lapor") or {}
     if not kl.get("layak"):
-        w.append("Belum lolos uji daya jelas: " + "; ".join(kl.get("alasan", [])) + ". Peta kosong.")
+        w.append("Belum lolos uji daya jelas: " + "; ".join(kl.get("alasan", [])) + (". Ditampilkan indikatif."
+                                                                                     if indikatif else ". Peta kosong."))
     elif not q_pakai:
         w.append("Tidak ada kelompok sumber di segmen yang lolos uji; peta kosong.")
     w.append("Peta adalah kenaikan kadar akibat sumber tambang yang dimodelkan, tanpa latar.")
@@ -510,7 +531,8 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
         return _hitung_bingkai_estimasi(polutan, jam_ke_depan, langkah_m, mode, fitur, cuaca, jam0, par,
                                         pakai_simpanan)
     pola = sertakan == "pola"
-    per_jam = sertakan == "inversi_jam"
+    per_jam = sertakan in SERTAKAN_JAM
+    indikatif = indikatif_jam(hasil, polutan, sertakan)
     if per_jam:
         par = copy.deepcopy(par)
         par["rumus"] = par["inversi_jam"]["rumus"]
@@ -524,16 +546,17 @@ def _hitung_medan_bingkai(polutan: str, jam_ke_depan: list[int], sertakan: str, 
         if per_jam and par["inversi_jam"].get("openpit") and (hasil or {}).get("openpit") is not None:
             openpit.pasang(semua_kel, proj, d_dem)
             par["openpit"] = True
-    q_pakai = (q_pola(semua_kel, par, polutan) if pola else pilih_q_jam(hasil, polutan) if per_jam
+    q_pakai = (q_pola(semua_kel, par, polutan) if pola else pilih_q_jam(hasil, polutan, indikatif) if per_jam
                else pilih_q(hasil, polutan, sertakan))
     kel = [k for k in semua_kel if k.kunci in q_pakai]
     dasar = {
-        "versi": "dispersi-v2", "label": "pola" if pola else "inversi per jam" if per_jam else "indikatif", "polutan": polutan,
+        "versi": "dispersi-v2", "label": "pola" if pola else ("inversi per jam (indikatif)" if indikatif else "inversi per jam") if per_jam
+        else "indikatif", "indikatif": indikatif, "polutan": polutan,
         "satuan": "relatif terhadap cuaca acuan" if pola else "µg/m³", "mode": mode, "sertakan": sertakan,
         "inversi": ({"dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "model_latar": hasil.get("model_latar")}
                     if hasil else None),
         "kelompok": [{"kelompok": k, **v} for k, v in q_pakai.items()],
-        "peringatan": (_peringatan_pola(hasil, par, polutan) if pola else _peringatan_jam(hasil, polutan, q_pakai)
+        "peringatan": (_peringatan_pola(hasil, par, polutan) if pola else _peringatan_jam(hasil, polutan, q_pakai, indikatif)
                        if per_jam else _peringatan(hasil, polutan, q_pakai, sertakan)),
         "asumsi": (hasil or {}).get("asumsi") or parameter.ASUMSI,
     }
@@ -694,16 +717,21 @@ def _kunci_medan(polutan: str, mode: str, sertakan: str, langkah_m: float, jam_k
             sumber_q, _sidik_parameter(par), jam0)
 
 
-def peta_maks_24j(polutan: str, hasil: dict) -> dict:
+def peta_maks_24j(polutan: str, hasil: dict, sertakan: str = "inversi_jam") -> dict:
     """Peta rata-rata 24 jam tertinggi tersimpan di hasil inversi per jam. Hasil paksaan (tanpa lolos uji)
-    tidak pernah ditampilkan."""
+    hanya ditampilkan untuk sertakan="inversi_jam_indikatif", ditandai indikatif."""
     if polutan not in hasil["polutan"]:
         raise ValueError(f"Polutan {polutan} tidak ada di hasil inversi per jam")
     hp = hasil["polutan"][polutan]
     m = hp.get("maks_24j") or {}
-    tampil = bool(m.get("dihitung")) and not m.get("dipaksa_tanpa_uji")
-    w = _peringatan_jam(hasil, polutan, pilih_q_jam(hasil, polutan))
-    if tampil:
+    indikatif = indikatif_jam(hasil, polutan, sertakan)
+    tampil = bool(m.get("dihitung")) and (not m.get("dipaksa_tanpa_uji") or indikatif)
+    w = _peringatan_jam(hasil, polutan, pilih_q_jam(hasil, polutan, indikatif), indikatif)
+    if tampil and indikatif:
+        w.insert(1, f"Rata-rata 24 jam tertinggi INDIKATIF: {m['tanggal_wita']} (WITA), {m['jam_cuaca']} jam; "
+                    f"{m['jam_q_diisi_wakil']} jam tanpa Q diisi Q wakil. Kenaikan akibat tambang saja, tanpa latar; "
+                    "belum lolos uji, tidak untuk dibandingkan dengan baku mutu.")
+    elif tampil:
         w.insert(0, f"Rata-rata 24 jam TERTINGGI selama periode inversi: {m['tanggal_wita']} (WITA), {m['jam_cuaca']} jam; "
                     f"{m['jam_q_diisi_wakil']} jam tanpa Q diisi Q wakil. Kenaikan akibat tambang saja, tanpa latar; "
                     f"baku mutu 24 jam {m['baku_mutu_ug_m3']} µg/m³ berlaku untuk kadar total.")
@@ -712,14 +740,16 @@ def peta_maks_24j(polutan: str, hasil: dict) -> dict:
                     "tidak ditampilkan.")
     else:
         w.insert(0, f"Peta rata-rata 24 jam tertinggi belum tersedia: {m.get('alasan', 'belum dihitung')}.")
-    dasar = {"versi": "dispersi-v2", "label": "inversi per jam", "polutan": polutan, "satuan": "µg/m³",
-             "mode": "maks_24j", "sertakan": "inversi_jam",
+    dasar = {"versi": "dispersi-v2", "label": "inversi per jam (indikatif)" if indikatif else "inversi per jam",
+             "indikatif": indikatif, "polutan": polutan, "satuan": "µg/m³", "mode": "maks_24j", "sertakan": sertakan,
              "inversi": {"dibuat": hasil.get("dibuat"), "periode": hasil["periode"], "topografi": hasil.get("topografi")},
-             "kelompok": [{"kelompok": k, **v} for k, v in pilih_q_jam(hasil, polutan).items()],
+             "kelompok": [{"kelompok": k, **v} for k, v in pilih_q_jam(hasil, polutan, indikatif).items()],
              "peringatan": w, "asumsi": hasil.get("asumsi") or parameter.ASUMSI}
     if not tampil:
         return {**dasar, "frames": []}
-    return {**dasar, "baku_mutu_ug_m3": m["baku_mutu_ug_m3"], "melebihi_baku_mutu": m["melebihi_baku_mutu"],
+    # Indikatif: tidak ada penilaian "melebihi baku mutu" dari model yang belum lolos uji
+    return {**dasar, "baku_mutu_ug_m3": m["baku_mutu_ug_m3"],
+            "melebihi_baku_mutu": None if indikatif else m["melebihi_baku_mutu"],
             "stasiun": m["stasiun"], "maks_harian": m["maks_harian_saring"],
             "frames": [{"label": f"Rata-rata 24 jam tertinggi {m['tanggal_wita']} WITA", "tanggal_wita": m["tanggal_wita"],
                         "jam_terhitung": m["jam_cuaca"], "maks": m["maks_ug_m3"],
@@ -742,14 +772,14 @@ def peta_prakiraan(polutan: str = "pm25", jam_ke_depan: list[int] | None = None,
         sertakan = "pola"        # pilihan lama: dulu memetakan Q tak teridentifikasi, kini pola relatif
     pola = sertakan == "pola"
     if mode == "maks_24j":
-        if sertakan != "inversi_jam":
-            raise ValueError("mode maks_24j hanya untuk sertakan='inversi_jam'")
+        if sertakan not in SERTAKAN_JAM:
+            raise ValueError("mode maks_24j hanya untuk sertakan='inversi_jam' atau 'inversi_jam_indikatif'")
         hasil = hasil or inversi_jam.muat_hasil()
         if hasil is None:
             raise ValueError("Belum ada hasil inversi per jam (POST /dispersi/v2/inversi-jam)")
-        return peta_maks_24j(polutan, hasil)
+        return peta_maks_24j(polutan, hasil, sertakan)
     pakai_simpanan = hasil is None and fitur is None and cuaca is None and sekarang is None
-    if sertakan == "inversi_jam":
+    if sertakan in SERTAKAN_JAM:
         hasil = hasil or inversi_jam.muat_hasil()
         if hasil is None:
             raise ValueError("Belum ada hasil inversi per jam (jalankan scripts/dispersi_inversi_jam.py atau "
@@ -829,7 +859,7 @@ def peta_atau_hitung_latar(polutan: str, jam_ke_depan: list[int] | None, sertaka
     if sertakan == "estimasi" and skala_estimasi(par, polutan) is None:
         raise ValueError(f"Peta estimasi belum tersedia untuk {polutan}: belum ada faktor kalibrasi yang sah "
                          "(pakai sertakan='pola')")
-    hasil = (None if sertakan in ("pola", "estimasi") else inversi_jam.muat_hasil() if sertakan == "inversi_jam"
+    hasil = (None if sertakan in ("pola", "estimasi") else inversi_jam.muat_hasil() if sertakan in SERTAKAN_JAM
              else jalankan.muat_hasil())
     jam0 = int(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).timestamp())
     kunci = _kunci_medan(polutan, mode, sertakan, langkah_m, jam_ke_depan, hasil, par, jam0)
@@ -847,7 +877,7 @@ def peta_atau_hitung_latar(polutan: str, jam_ke_depan: list[int] | None, sertaka
 
 # Kombinasi yang diminta web (bc-enviro-web: jam 0–6, grid 300 m)
 PRAHITUNG_MODE = ("prakiraan", "24_jam")
-PRAHITUNG_SERTAKAN = ("teridentifikasi", "pola", "estimasi", "inversi_jam")
+PRAHITUNG_SERTAKAN = ("teridentifikasi", "pola", "estimasi", "inversi_jam", "inversi_jam_indikatif")
 
 
 def prahitung(langkah_m: float = 300.0) -> int:
@@ -862,7 +892,8 @@ def prahitung(langkah_m: float = 300.0) -> int:
     tugas += [(pol, "estimasi") for pol in par["polutan"] if skala_estimasi(par, pol) is not None]
     hasil_jam = inversi_jam.muat_hasil()
     if hasil_jam is not None:
-        tugas += [(pol, "inversi_jam") for pol, hp in hasil_jam["polutan"].items() if hp.get("emisi")]
+        tugas += [(pol, s) for pol, hp in hasil_jam["polutan"].items() if hp.get("emisi")
+                  for s in ("inversi_jam", "inversi_jam_indikatif")]
     if hasil is not None:
         tugas += [(pol, "teridentifikasi") for pol, hp in hasil["polutan"].items() if hp.get("emisi")]
     n = 0
