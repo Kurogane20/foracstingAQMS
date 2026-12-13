@@ -1,9 +1,10 @@
 """Grid angin prakiraan (Open-Meteo) untuk animasi arah dan kecepatan angin di peta web.
 
-Satu permintaan multi-titik ke Open-Meteo untuk grid teratur yang menutupi stasiun dan sumber debu
-(tepi TEPI_DEG), langkah LANGKAH_DEG. Model prakiraan Open-Meteo beresolusi ±9–25 km, jadi grid yang
-lebih rapat hanya interpolasi; 0,1° (±11 km) cukup, dan Open-Meteo menghitung tiap titik sebagai satu
-panggilan (±60 titik per jam bila ada yang membuka peta). Hasil disimpan per jam UTC berjalan.
+Satu permintaan multi-titik ke Open-Meteo untuk grid teratur REGIONAL: kotak yang menutupi stasiun dan
+sumber debu diperlebar TEPI_DEG (±110 km) ke segala arah, supaya peta warna kecepatan angin
+menunjukkan pola kawasan (darat–laut, Selat Makassar) seperti peta BMKG/Windy, bukan satu warna di
+area tambang. Langkah LANGKAH_DEG 0,25° sesuai resolusi model (±9–25 km); Open-Meteo menghitung tiap
+titik sebagai satu panggilan (±130 titik per jam bila ada yang membuka peta). Hasil disimpan per jam UTC.
 
 Arah diputar angin.putar_era5_deg (koreksi bias arah model, sama dengan peta dispersi). Komponen
 (u, v) dalam m/s ke arah angin BERTIUP (u ke timur, v ke utara), bukan arah asal.
@@ -19,8 +20,8 @@ import numpy as np
 
 from app.services.dispersi import meteo, parameter, sumber
 
-LANGKAH_DEG = 0.1
-TEPI_DEG = 0.08
+LANGKAH_DEG = 0.25
+TEPI_DEG = 1.0
 WITA = timezone(timedelta(hours=8))
 
 _SIMPAN: dict[tuple, dict] = {}
