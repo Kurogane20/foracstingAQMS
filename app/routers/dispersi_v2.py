@@ -8,12 +8,13 @@ import asyncio
 from datetime import date, timedelta
 from typing import Literal, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
-from app.services.dispersi import inversi_jam, jalankan, lapisan, parameter, peta
+from app.services.dispersi import angin_grid, inversi_jam, jalankan, lapisan, parameter, peta
 
 router = APIRouter(prefix="/dispersi/v2", tags=["dispersi v2"], dependencies=[Depends(require_api_key)])
 
@@ -121,6 +122,19 @@ async def kontur_pit():
         return await asyncio.to_thread(lapisan.kontur)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/angin-grid")
+async def grid_angin(jam_maks: int = 6):
+    """Grid angin prakiraan (u, v m/s, arah bertiup) jam sekarang s.d. H+jam_maks untuk animasi peta.
+
+    Satu permintaan multi-titik ke Open-Meteo per jam (disimpan); arah diputar angin.putar_era5_deg."""
+    if jam_maks < 0 or jam_maks > 47:
+        raise HTTPException(status_code=422, detail="jam_maks harus 0–47")
+    try:
+        return await asyncio.to_thread(angin_grid.grid_prakiraan, list(range(jam_maks + 1)))
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(status_code=502, detail=f"Grid angin tidak bisa diambil: {e}")
 
 
 @router.post("/peta")
