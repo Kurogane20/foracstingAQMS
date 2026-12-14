@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
-from app.services.dispersi import angin_grid, inversi_jam, jalankan, lapisan, parameter, peta
+from app.services.dispersi import angin_grid, inversi_jam, kualitas_udara_grid, jalankan, lapisan, parameter, peta
 
 router = APIRouter(prefix="/dispersi/v2", tags=["dispersi v2"], dependencies=[Depends(require_api_key)])
 
@@ -135,6 +135,19 @@ async def grid_angin(jam_maks: int = 6):
         return await asyncio.to_thread(angin_grid.grid_prakiraan, list(range(jam_maks + 1)))
     except (httpx.HTTPError, ValueError) as e:
         raise HTTPException(status_code=502, detail=f"Grid angin tidak bisa diambil: {e}")
+
+
+@router.get("/kualitas-udara-grid")
+async def grid_kualitas_udara(jam_maks: int = 6):
+    """Grid PM10/PM2.5 regional model CAMS (rata-rata 24 jam ke belakang per jam bingkai) untuk peta indeks.
+
+    Latar regional saja: model tidak memuat sumber debu tambang."""
+    if jam_maks < 0 or jam_maks > 47:
+        raise HTTPException(status_code=422, detail="jam_maks harus 0–47")
+    try:
+        return await asyncio.to_thread(kualitas_udara_grid.grid_prakiraan, list(range(jam_maks + 1)))
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(status_code=502, detail=f"Grid kualitas udara tidak bisa diambil: {e}")
 
 
 @router.post("/peta")
