@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import datetime, timezone
 import mysql.connector
 from app.config import SENSOR_DB_CONFIG, RESULT_DB_CONFIG, FEATURE_COLS
@@ -325,7 +326,7 @@ def get_hourly_tsp(uid: str, hours: int = 24) -> dict[int, float]:
         conn.close()
 
 
-def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
+def get_hourly_pm(uid: str, start_unix: int, end_unix: int, angin: bool = False) -> dict[int, dict]:
     """Rata-rata per jam PM2.5, PM10, dan TSP untuk model dispersi v2.
 
     Baris dengan TSP ≤ 0 dianggap tidak valid (sensor mengirim nol saat gagal ukur). Baris
@@ -334,15 +335,21 @@ def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
     Returns {unix_jam: {"pm25", "pm10", "tsp", "n", "n_pm_rumus"}}; `n` = jumlah baris valid,
     dipakai pemanggil untuk menyaring jam yang kurang lengkap; `n_pm_rumus` = baris yang PM-nya
     cocok dengan rumus logger PM = TSP × faktor (mutu_data.cocok_rumus_pm).
+    angin=True: tambah "angin_u" dan "angin_arah" (rata-rata vektor berbobot kecepatan) bila ≥ 50% baris
+    jam itu berangin, aturan yang sama dengan ekspor_csv.per_jam_dari_csv.
     """
+    ws, wd = "COALESCE(wind_speed, 0)", "COALESCE(wind_dir, 0)"
+    kolom_angin = (f", SUM({ws} > 0 OR {wd} > 0), SUM({ws}), SUM({ws} * SIN(RADIANS({wd}))), "
+                   f"SUM({ws} * COS(RADIANS({wd})))") if angin else ""
     conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
     try:
         cursor = conn.cursor()
         cursor.execute(
-            """
+            f"""
             SELECT FLOOR(datetime_unix / 3600) * 3600 AS hour_start, COUNT(*),
                    AVG(pm_25), AVG(pm_10), AVG(tsp),
                    SUM(pm_10 BETWEEN tsp * 0.299 AND tsp * 0.401 AND pm_25 BETWEEN tsp * 0.099 AND tsp * 0.201)
+                   {kolom_angin}
             FROM t_loggers
             WHERE uid = %s AND tsp > 0 AND deleted_at IS NULL
               AND (sumber_data IS NULL OR sumber_data <> 'estimasi')
@@ -351,11 +358,15 @@ def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
             """,
             (uid, int(start_unix), int(end_unix)),
         )
-        return {
-            int(h): {"n": int(n), "pm25": float(p25 or 0), "pm10": float(p10 or 0), "tsp": float(t or 0),
-                     "n_pm_rumus": int(r or 0)}
-            for h, n, p25, p10, t, r in cursor.fetchall()
-        }
+        hasil = {}
+        for h, n, p25, p10, t, r, *w in cursor.fetchall():
+            d = {"n": int(n), "pm25": float(p25 or 0), "pm10": float(p10 or 0), "tsp": float(t or 0),
+                 "n_pm_rumus": int(r or 0)}
+            if w and float(w[0] or 0) >= 0.5 * d["n"]:
+                d["angin_u"] = float(w[1] or 0) / float(w[0])
+                d["angin_arah"] = (math.degrees(math.atan2(float(w[2] or 0), float(w[3] or 0))) + 360.0) % 360.0
+            hasil[int(h)] = d
+        return hasil
     finally:
         conn.close()
 
