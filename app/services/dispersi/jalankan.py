@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -152,6 +153,11 @@ def terapkan_sumber_angin(stasiun: list[dict], obs: dict, met: dict, par: dict):
     ket = {s["uid"]: "ERA5" + (f" (arah diputar {putar:+.0f}°)" if putar else "") for s in stasiun}
     if putar:                                   # koreksi bias arah ERA5 (scripts/dispersi_diagnosis_angin.py)
         met = {u: meteo.putar_arah(m, putar) for u, m in met.items()}
+    if cfg.get("per_segmen"):                   # mode setara deck (parameter.setara_deck)
+        pakai = cfg.get("sumber") == "aqms"
+        met, n_aqms = meteo.angin_per_segmen(stasiun, met, obs, pakai)
+        return met, {u: f"rata-rata segmen; AQMS {n_aqms[u]} jam, selain itu {k}" if pakai
+                     else f"rata-rata segmen, {k}" for u, k in ket.items()}
     if cfg.get("sumber") != "aqms":
         return met, ket
     met = dict(met)
@@ -189,6 +195,17 @@ def obs_dari_db(mulai: date, selesai: date, par: dict) -> dict[str, dict[int, di
     t0 = int(datetime(mulai.year, mulai.month, mulai.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(selesai.year, selesai.month, selesai.day, tzinfo=timezone.utc).timestamp()) + 86400
     obs = {}
+    if par.get("agregasi_blok_10_menit"):       # mode setara deck: ≥ 4 dari 6 blok 10 menit
+        from app.db import get_blok10_pm
+        from app.services.dispersi.ekspor_csv import jam_dari_blok
+        for s in sumber.STASIUN:
+            blok = get_blok10_pm(s["uid"], t0, t1)
+            if blok:
+                penuh = float(np.median([max(v["n"], v["nw"]) for v in blok.values()]))
+                o = jam_dari_blok(blok, max(1, math.ceil(0.5 * penuh)))
+                if o:
+                    obs[s["uid"]] = o
+        return obs
     for s in sumber.STASIUN:
         o = saring_kelengkapan(get_hourly_pm(s["uid"], t0, t1), par["min_kelengkapan_jam"])
         if o:

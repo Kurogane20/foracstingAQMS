@@ -230,6 +230,36 @@ ASUMSI: dict = {
 }
 
 
+# ── Mode setara deck ────────────────────────────────────────────────────────
+# Penimpa agar inversi per jam mengikuti deck "Mekanisme Model Inversi Emisi Debu" (inversi_multisegmen_v0_9)
+# pada model plume dan cuaca. Yang tetap berbeda: peta sumber klien per segmen × jenis (bukan 26 poligon KML),
+# jalan = garis tengah dengan σy0 selebar jalan (bukan poligon), DEM gabungan, penyaringan periode bukan hasil
+# ukur (mutu_data), dan "sensor terpapar" dari A ≥ min_A (deck: 2σy dan ≤ 3 km).
+SETARA_DECK: dict = {
+    "angin": {"sumber": "aqms", "per_segmen": True, "putar_era5_deg": 0.0},        # slide 13
+    "angin_tenang_m_s": 0.0,                                                       # jam tenang tidak dibuang
+    "angin_min_m_s": 0.5,                                                          # slide 19
+    "eksponen_angin": {k: 0.0 for k in "ABCDEF"},                                  # U dipakai langsung
+    "hujan_mm_per_jam": 1e9,                                                       # jam hujan tidak dibuang
+    "jam_dikecualikan_lokal": [],                                                  # jam peledakan tidak dibuang
+    "skema_stabilitas": "deck",                                                    # slide 20
+    "sebaran_awal": False,                                                         # petak = titik
+    "ukuran_sel_inversi_m": 20.0, "spasi_jalan_m": 20.0,                           # titik perlu petak lebih rapat
+    "agregasi_blok_10_menit": True,                                                # slide 12: ≥ 4 dari 6 blok
+    "jenis": {"pit": {"densitas_kg_m3": 2320.0}, "jalan_angkut": {"densitas_kg_m3": 1250.0},       # slide 23
+              "cpp_stockpile": {"densitas_kg_m3": 1300.0}, "disposal": {"densitas_kg_m3": 1706.0}},
+    "inversi_jam": {"rumus": "deck", "openpit": False, "jendela_jam": 1},
+}
+
+
+def setara_deck(par: dict, angin_aqms: bool = True) -> dict:
+    """Parameter mode setara deck. angin_aqms=False: ERA5 saja, tetap dirata-rata per segmen."""
+    p = _gabung(par, SETARA_DECK)
+    if not angin_aqms:
+        p["angin"]["sumber"] = "era5"
+    return p
+
+
 def _gabung(dasar: dict, timpa: dict) -> dict:
     hasil = copy.deepcopy(dasar)
     for k, v in timpa.items():

@@ -215,15 +215,22 @@ async def jalankan_inversi(body: InversiRequest):
 
 
 @router.get("/inversi-jam")
-async def hasil_inversi_jam(per_jam: bool = False):
+async def hasil_inversi_jam(per_jam: bool = False, setara_deck: bool = False):
     """Hasil inversi per jam per segmen (metode tenaga ahli): Q wakil dan sebarannya per kelompok sumber,
     status tiap segmen, dan uji daya jelas (latar + Q vs latar saja di stasiun yang disisihkan).
-    per_jam=true menyertakan Q tiap jam (besar)."""
+    per_jam=true menyertakan Q tiap jam (besar). setara_deck=true: hasil mode yang mengikuti deck tenaga
+    ahli (parameter.SETARA_DECK), untuk pembanding; peta tidak memakainya."""
+    if setara_deck:
+        hasil = inversi_jam.muat_hasil(parameter.DATA_DIR / inversi_jam.BERKAS_HASIL_DECK)
+        if hasil is None:
+            raise HTTPException(status_code=404, detail="Belum ada hasil mode setara deck. Jalankan "
+                                                        "POST /dispersi/v2/inversi-jam?setara_deck=true.")
+        return inversi_jam.ringkasan(hasil, per_jam)
     return inversi_jam.ringkasan(_hasil_jam_atau_404(), per_jam)
 
 
 @router.post("/inversi-jam")
-async def jalankan_inversi_jam(body: InversiRequest):
+async def jalankan_inversi_jam(body: InversiRequest, setara_deck: bool = False):
     """Hitung ulang inversi per jam per segmen dari basis data sensor dan angin ERA5.
 
     Bawaan periode sama dengan /inversi: 92 hari yang berakhir 6 hari lalu. Parameter bootstrap diabaikan.
@@ -233,7 +240,7 @@ async def jalankan_inversi_jam(body: InversiRequest):
     if mulai >= selesai:
         raise HTTPException(status_code=422, detail="mulai harus sebelum selesai")
     try:
-        hasil = await asyncio.to_thread(inversi_jam.jalankan_dari_db, mulai, selesai)
+        hasil = await asyncio.to_thread(inversi_jam.jalankan_dari_db, mulai, selesai, setara_deck=setara_deck)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     return {"periode": hasil["periode"], "dibuat": hasil["dibuat"],

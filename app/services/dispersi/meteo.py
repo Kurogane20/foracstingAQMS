@@ -98,7 +98,8 @@ def muat_hujan_segmen(path: Path) -> dict[int, dict[int, float]]:
 def lengkapi(met: dict, par: dict) -> dict:
     """Tambahkan kelas stabilitas ke satu jam cuaca."""
     m = dict(met)
-    kelas = fisika.kelas_stabilitas(m["u10"], m["radiasi"], m["awan"], m["siang"])
+    skema = fisika.kelas_stabilitas_deck if par.get("skema_stabilitas") == "deck" else fisika.kelas_stabilitas
+    kelas = skema(m["u10"], m["radiasi"], m["awan"], m["siang"])
     batas = par.get("kelas_paling_stabil", "F")
     m["kelas"] = min(kelas, batas)       # "A" < … < "F": kelas lebih stabil dari batas dipotong ke batas
     return m
@@ -142,6 +143,41 @@ def pakai_angin_aqms(met_st: dict[int, dict], obs_st: dict[int, dict], koreksi_d
         baru[jam] = m
         n += 1
     return baru, n
+
+
+def angin_per_segmen(stasiun: list[dict], met: dict, obs: dict, pakai_aqms: bool) -> tuple[dict, dict]:
+    """Cuaca rata-rata per segmen seperti script tenaga ahli (build_meteo), dipakai semua stasiun segmen itu.
+
+    Tiap stasiun memakai angin AQMS jam itu bila kecepatan dan arahnya ada, selain itu ERA5. Lalu per segmen:
+    kecepatan dirata-rata aritmetika, arah secara vektor satuan. Angin AQMS dipakai mentah: arah tanpa
+    koreksi orientasi dan kecepatan tanpa konversi ke 10 m. Hasil: (cuaca, jam AQMS per stasiun)."""
+    n_aqms = {s["uid"]: 0 for s in stasiun}
+    out: dict = {}
+    for seg in sorted({s["segmen"] for s in stasiun}):
+        anggota = [s["uid"] for s in stasiun if s["segmen"] == seg]
+        per_jam = {}
+        for jam in sorted({j for u in anggota for j in met.get(u, {})}):
+            us, arah, dasar = [], [], []
+            for uid in anggota:
+                m = met.get(uid, {}).get(jam)
+                if m is None:
+                    continue
+                o = obs.get(uid, {}).get(jam) or {}
+                if pakai_aqms and o.get("angin_u") is not None and o.get("angin_arah") is not None:
+                    us.append(float(o["angin_u"])); arah.append(float(o["angin_arah"]))
+                    n_aqms[uid] += 1
+                else:
+                    us.append(m["u10"]); arah.append(m["arah"])
+                dasar.append(m)
+            s = sum(math.sin(math.radians(a)) for a in arah)
+            c = sum(math.cos(math.radians(a)) for a in arah)
+            if math.hypot(s, c) / len(arah) <= 1e-9:
+                continue                                    # arah saling meniadakan: tidak terdefinisi
+            rata = {k: sum(m[k] for m in dasar) / len(dasar) for k in ("awan", "radiasi", "hujan", "suhu_k")}
+            per_jam[jam] = {**dasar[0], **rata, "u10": sum(us) / len(us), "arah": rata_arah(arah)}
+        for uid in anggota:
+            out[uid] = per_jam
+    return out, n_aqms
 
 
 def putar_arah(met_st: dict[int, dict], derajat: float) -> dict[int, dict]:
