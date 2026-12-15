@@ -34,6 +34,29 @@ def _beda(a, b):
     return (np.asarray(b) - np.asarray(a) + 180.0) % 360.0 - 180.0
 
 
+def baca_koreksi(daftar: list[str]) -> dict:
+    """["A=5", "B=-130@..2026-11-21", "B=10@2026-11-24.."] → nilai angin.koreksi_arah_deg."""
+    out: dict = {}
+    for x in daftar:
+        uid, nilai = x.split("=", 1)
+        derajat, _, rentang = nilai.partition("@")
+        if not rentang:
+            if uid in out:
+                raise ValueError(f"{uid}: koreksi tanpa periode tidak bisa digabung dengan koreksi lain")
+            out[uid] = float(derajat)
+            continue
+        if isinstance(out.get(uid), float):
+            raise ValueError(f"{uid}: koreksi tanpa periode tidak bisa digabung dengan koreksi lain")
+        mulai, pemisah, selesai = rentang.partition("..")
+        if not pemisah:
+            raise ValueError(f"periode harus mulai..selesai: {x}")
+        out.setdefault(uid, []).append({"derajat": float(derajat), **({"mulai": mulai} if mulai else {}),
+                                        **({"selesai": selesai} if selesai else {})})
+    for k in out.values():
+        meteo.urai_koreksi(k)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = ap.add_mutually_exclusive_group(required=True)
@@ -42,7 +65,9 @@ def main() -> None:
     ap.add_argument("--mulai", default="2026-08-04")
     ap.add_argument("--selesai", default="2026-11-03")
     ap.add_argument("--polutan", default="tsp")
-    ap.add_argument("--koreksi", nargs="*", default=[], help="UID=derajat, koreksi orientasi sensor angin AQMS")
+    ap.add_argument("--koreksi", nargs="*", default=[], help="UID=derajat, koreksi orientasi sensor angin AQMS. "
+                    "Per periode (tanggal WITA, inklusif, ulangi UID): UID=derajat@mulai..selesai, batas boleh kosong, "
+                    "mis. AQI03S=-130@..2026-11-21 AQI03S=10@2026-11-24..")
     ap.add_argument("--putar", default="-40,-20,20,40", help="sudut putar arah ERA5 (derajat)")
     ap.add_argument("--sepakat", default="30,15", help="batas beda arah AQMS–ERA5 untuk varian sepakat")
     ap.add_argument("--jendela", default=None, help="daftar panjang jendela Q (jam), mis. 1,24,168; "
@@ -52,7 +77,7 @@ def main() -> None:
     a = ap.parse_args()
     par = parameter.muat_parameter()
     cfg = par["inversi_jam"]
-    koreksi = {k: float(v) for k, v in (x.split("=") for x in a.koreksi)}
+    koreksi = baca_koreksi(a.koreksi)
     mulai, selesai = date.fromisoformat(a.mulai), date.fromisoformat(a.selesai)
     t0 = int(datetime(mulai.year, mulai.month, mulai.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(selesai.year, selesai.month, selesai.day, tzinfo=timezone.utc).timestamp()) + 86400
@@ -91,7 +116,7 @@ def main() -> None:
         baru, n = meteo.pakai_angin_aqms(era5[s["uid"]], obs[s["uid"]], koreksi[s["uid"]],
                                          par["angin"]["tinggi_anemometer_aqms_m"])
         aqms[s["uid"]] = {j: m for j, m in baru.items() if m.get("sumber_angin") == "aqms"}
-        print(f"  angin AQMS {s['uid']}: {n} jam, koreksi {koreksi[s['uid']]:+.0f}°")
+        print(f"  angin AQMS {s['uid']}: {n} jam, koreksi {meteo.teks_koreksi(koreksi[s['uid']])}")
 
     sis_simpan: dict = {}
 

@@ -142,6 +142,10 @@ BAWAAN: dict = {
     # 0 bila sudah diperiksa benar); stasiun lain tetap ERA5. Pada Okt 2026 arah
     # angin AQMS antar stasiun berjarak 250–650 m berbeda 70–165°, sehingga
     # orientasi (penanda utara) tiap sensor angin ultrasonik 2D wajib diperiksa sebelum dipakai.
+    # Nilai koreksi_arah_deg per stasiun: satu angka, atau daftar periode bila orientasi sensor berubah, mis.
+    #   "AQI03S": [{"selesai": "2026-11-21", "derajat": -130}, {"mulai": "2026-11-24", "derajat": 10}]
+    # (tanggal WITA, inklusif; jam di luar semua periode memakai ERA5). Contoh itu dugaan dari data: arah
+    # AQ 03 S melompat ±150° antara 22 dan 23 Nov 2026. Jangan dipakai sebelum dicek di lapangan.
     # putar_era5_deg: koreksi bias arah angin model (ERA5 historis dan prakiraan Open-Meteo), searah jarum
     # jam. Diagnosis 12 Des 2026 (scripts/dispersi_diagnosis_angin.py): uji daya jelas paling baik pada +40°
     # di dua periode terpisah (4 Agu–3 Nov lokal; 4 Nov–6 Des server). Bawaan 0 sampai dikonfirmasi data angin

@@ -165,10 +165,11 @@ def terapkan_sumber_angin(stasiun: list[dict], obs: dict, met: dict, par: dict):
         kor = cfg.get("koreksi_arah_deg", {}).get(s["uid"])
         if kor is None or s["uid"] not in met:
             continue
-        met[s["uid"]], n = meteo.pakai_angin_aqms(met[s["uid"]], obs.get(s["uid"], {}), float(kor),
-                                                 cfg.get("tinggi_anemometer_aqms_m", 3.0))
+        met[s["uid"]], n = meteo.pakai_angin_aqms(met[s["uid"]], obs.get(s["uid"], {}), kor,
+                                                 cfg.get("tinggi_anemometer_aqms_m", 3.0),
+                                                 par.get("utc_offset_jam", 8))
         if n:
-            ket[s["uid"]] = f"AQMS ({n} jam, koreksi arah {kor:+.0f}°), ERA5 untuk jam lain"
+            ket[s["uid"]] = f"AQMS ({n} jam, koreksi arah {meteo.teks_koreksi(kor)}), ERA5 untuk jam lain"
     return met, ket
 
 
@@ -207,7 +208,8 @@ def obs_dari_db(mulai: date, selesai: date, par: dict) -> dict[str, dict[int, di
                     obs[s["uid"]] = o
         return obs
     for s in sumber.STASIUN:
-        o = saring_kelengkapan(get_hourly_pm(s["uid"], t0, t1), par["min_kelengkapan_jam"])
+        o = saring_kelengkapan(get_hourly_pm(s["uid"], t0, t1, angin=par.get("angin", {}).get("sumber") == "aqms"),
+                               par["min_kelengkapan_jam"])
         if o:
             obs[s["uid"]] = o
     return obs

@@ -11,7 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import math
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -124,21 +124,66 @@ def jam_layak(jam_unix: int, met: dict, hujan_segmen: dict[int, float] | None, p
     return None
 
 
-def pakai_angin_aqms(met_st: dict[int, dict], obs_st: dict[int, dict], koreksi_deg: float,
-                     tinggi_m: float) -> tuple[dict[int, dict], int]:
+def urai_koreksi(koreksi, utc_offset_jam: int = 8) -> list[tuple[float, float, float]]:
+    """Koreksi arah satu stasiun → [(unix mulai, unix selesai eksklusif, derajat)], urut waktu.
+
+    koreksi: satu angka (berlaku selamanya) atau daftar periode
+    [{"mulai": "2026-11-24", "selesai": "2026-12-31", "derajat": 10}, ...]. Tanggal WITA dan inklusif;
+    "mulai"/"selesai" yang tidak diisi berarti tanpa batas. Periode tidak boleh bertumpuk."""
+    if isinstance(koreksi, (int, float)) and not isinstance(koreksi, bool):
+        return [(-math.inf, math.inf, float(koreksi))]
+    if not isinstance(koreksi, (list, tuple)):
+        raise ValueError(f"koreksi arah harus angka atau daftar periode, bukan {koreksi!r}")
+
+    def unix(tanggal, tambah_hari: int) -> float:
+        t = date.fromisoformat(str(tanggal)) + timedelta(days=tambah_hari)
+        return datetime(t.year, t.month, t.day, tzinfo=timezone.utc).timestamp() - utc_offset_jam * 3600
+
+    out = []
+    for p in koreksi:
+        asing = set(p) - {"mulai", "selesai", "derajat"}
+        if asing or p.get("derajat") is None:
+            raise ValueError(f"periode koreksi arah tidak dikenali: {p!r} (kunci: mulai, selesai, derajat)")
+        a = unix(p["mulai"], 0) if p.get("mulai") else -math.inf
+        b = unix(p["selesai"], 1) if p.get("selesai") else math.inf
+        if a >= b:
+            raise ValueError(f"periode koreksi arah terbalik: {p!r}")
+        out.append((a, b, float(p["derajat"])))
+    out.sort()
+    for x, y in zip(out, out[1:]):
+        if y[0] < x[1]:
+            raise ValueError(f"periode koreksi arah bertumpuk: {koreksi!r}")
+    return out
+
+
+def teks_koreksi(koreksi) -> str:
+    """Ringkasan koreksi untuk laporan, mis. "+130° s.d. 2026-11-21; +0° mulai 2026-11-24"."""
+    if not isinstance(koreksi, (list, tuple)):
+        return f"{float(koreksi):+.0f}°"
+    return "; ".join(" ".join([f"{float(p['derajat']):+.0f}°"] + ([f"mulai {p['mulai']}"] if p.get("mulai") else [])
+                              + ([f"s.d. {p['selesai']}"] if p.get("selesai") else [])) for p in koreksi)
+
+
+def pakai_angin_aqms(met_st: dict[int, dict], obs_st: dict[int, dict], koreksi_deg,
+                     tinggi_m: float, utc_offset_jam: int = 8) -> tuple[dict[int, dict], int]:
     """Ganti angin ERA5 dengan angin AQMS pada jam yang punya data angin AQMS.
 
     Arah dikoreksi selisih orientasi sensor (penanda utara sensor angin); kecepatan dinaikkan dari tinggi
     anemometer ke 10 m dengan eksponen netral 0,15. Radiasi, awan, suhu, dan
-    hujan tetap dari ERA5. Hasil: (cuaca baru, jumlah jam yang diganti).
+    hujan tetap dari ERA5. koreksi_deg: angka atau daftar periode (urai_koreksi); jam di luar
+    semua periode tetap memakai ERA5. Hasil: (cuaca baru, jumlah jam yang diganti).
     """
+    periode = urai_koreksi(koreksi_deg, utc_offset_jam)
     baru, n = dict(met_st), 0
     for jam, o in obs_st.items():
         if "angin_u" not in o or jam not in met_st:
             continue
+        derajat = next((d for a, b, d in periode if a <= jam < b), None)
+        if derajat is None:
+            continue
         m = dict(met_st[jam])
         m["u10"] = float(o["angin_u"]) * (10.0 / max(tinggi_m, 1.0)) ** 0.15
-        m["arah"] = (float(o["angin_arah"]) + koreksi_deg) % 360.0
+        m["arah"] = (float(o["angin_arah"]) + derajat) % 360.0
         m["sumber_angin"] = "aqms"
         baru[jam] = m
         n += 1

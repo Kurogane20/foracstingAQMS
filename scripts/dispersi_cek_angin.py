@@ -13,6 +13,8 @@ Selisih terhadap ERA5 hanya petunjuk: koreksi final harus dari pemeriksaan
 orientasi di lapangan (kompas). Nilai koreksi yang sudah dipastikan dimasukkan ke
 data/dispersi/parameter.json:
     {"angin": {"sumber": "aqms", "koreksi_arah_deg": {"AQI03S": 0, ...}}}
+Bila orientasi sensor berubah di tengah periode, isi daftar periode (lihat meteo.urai_koreksi):
+    {"AQI03S": [{"selesai": "2026-11-21", "derajat": -130}, {"mulai": "2026-11-24", "derajat": 10}]}
 """
 from __future__ import annotations
 
