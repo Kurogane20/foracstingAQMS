@@ -93,6 +93,20 @@ def kelas_stabilitas(u10: float, radiasi_wm2: float, awan_persen: float, siang: 
     return "D"
 
 
+# Tabel deck tenaga ahli (slide 20, _DAY di inversi_multisegmen_v0_9.py). Malamnya sama dengan tabel di atas.
+_DECK_SIANG = [["A", "AB", "B", "C", "C"],          # ssrd ≥ 600 W/m²
+               ["AB", "B", "BC", "CD", "D"],        # 300–600
+               ["B", "C", "C", "D", "D"]]           # < 300
+
+
+def kelas_stabilitas_deck(u: float, radiasi_wm2: float, awan_persen: float, siang: bool) -> str:
+    """Kelas Pasquill menurut deck tenaga ahli; kelas antara ("AB") memakai rata-rata σ kedua kelas."""
+    if not siang:
+        return kelas_stabilitas(u, radiasi_wm2, awan_persen, False)
+    kol = sum(u >= b for b in (2.0, 3.0, 5.0, 6.0))
+    return _DECK_SIANG[0 if radiasi_wm2 >= 600 else 1 if radiasi_wm2 >= 300 else 2][kol]
+
+
 def angin_di_ketinggian(u10: float, tinggi_m: float, kelas: str, eksponen: dict, u_min: float) -> float:
     """Profil hukum pangkat: u(H) = u10·(H/10)^p, dengan batas bawah u_min."""
     p = _kelas_rata(kelas, eksponen)
@@ -139,6 +153,16 @@ def konsentrasi_per_q(x, y, z: float, h, u, kelas: str, vs, vd, sy0, sz0,
     u = ub
     lateral = np.exp(-0.5 * (yb / sy) ** 2) / (2.0 * math.pi * u * sy * sz)
 
+    if rumus == "deck":
+        # Script tenaga ahli (hitung_gaussian_plume, r = 0): x minimum 10 m, dan He dipotong ke 0 SETELAH
+        # pengendapan, jadi sumbu plume tidak turun ke bawah tanah.
+        xe = np.maximum(xb, 10.0)
+        sy = np.sqrt(sigma_y(kelas, xe) ** 2 + ambil(sy0) ** 2)
+        sz = np.sqrt(sigma_z(kelas, xe) ** 2 + ambil(sz0) ** 2)
+        he = np.maximum(hb - vs * xe / u, 0.0)
+        out[m] = (1e6 / (2.0 * math.pi * u * sy * sz) * np.exp(-0.5 * (yb / sy) ** 2)
+                  * np.exp(-0.5 * ((z - he) / sz) ** 2))
+        return out
     if rumus == "miring_tanpa_pantulan":
         vertikal = np.exp(-0.5 * ((z - hb + vs * xb / u) / sz) ** 2)
         out[m] = 1e6 * lateral * vertikal

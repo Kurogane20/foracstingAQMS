@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.services.dispersi import inversi_jam, jalankan, meteo, parameter, sumber  # noqa: E402
-from app.services.dispersi.ekspor_csv import per_jam_dari_csv  # noqa: E402
+from app.services.dispersi.ekspor_csv import per_jam_blok_dari_csv, per_jam_dari_csv  # noqa: E402
 
 
 def main() -> None:
@@ -34,12 +34,21 @@ def main() -> None:
     ap.add_argument("--hujan", default=str(parameter.DATA_DIR / "hujan_per_jam.csv"))
     ap.add_argument("--polutan", default="tsp,pm10,pm25")
     ap.add_argument("--parameter", default=None, help="file JSON penimpa parameter")
-    ap.add_argument("--keluar", default=str(parameter.DATA_DIR / "hasil_inversi_jam.json"))
+    ap.add_argument("--keluar", default=None, help="bawaan: data/dispersi/hasil_inversi_jam.json, atau "
+                                                   "hasil_inversi_jam_deck.json dengan --setara-deck")
+    ap.add_argument("--setara-deck", action="store_true",
+                    help="plume, cuaca, densitas, dan aturan jam sah mengikuti deck tenaga ahli (parameter.SETARA_DECK)")
+    ap.add_argument("--angin", choices=["aqms", "era5"], default="aqms",
+                    help="hanya dengan --setara-deck: aqms = urutan deck (AQMS lalu ERA5), era5 = ERA5 saja")
     ap.add_argument("--paksa-maks-24j", action="store_true",
                     help="hitung peta rata-rata 24 jam tertinggi untuk semua segmen walau belum lolos uji "
                          "(pemeriksaan internal; API tetap tidak menampilkannya)")
     a = ap.parse_args()
     par = parameter.muat_parameter(a.parameter)
+    if a.setara_deck:
+        par = parameter.setara_deck(par, angin_aqms=a.angin == "aqms")
+    a.keluar = a.keluar or str(parameter.DATA_DIR / (inversi_jam.BERKAS_HASIL_DECK if a.setara_deck
+                                                     else inversi_jam.BERKAS_HASIL))
     mulai, selesai = date.fromisoformat(a.mulai), date.fromisoformat(a.selesai)
     t0 = int(datetime(mulai.year, mulai.month, mulai.day, tzinfo=timezone.utc).timestamp())
     t1 = int(datetime(selesai.year, selesai.month, selesai.day, tzinfo=timezone.utc).timestamp()) + 86400
@@ -51,8 +60,11 @@ def main() -> None:
         for st in sumber.STASIUN:
             p = Path(a.csv_dir) / f"{st['uid']}.csv"
             if p.exists():
-                semua = per_jam_dari_csv(p, parameter.DATA_DIR / "cache_aqms" / f"{st['uid']}.json",
-                                         par["min_kelengkapan_jam"])
+                if par.get("agregasi_blok_10_menit"):
+                    semua = per_jam_blok_dari_csv(p, parameter.DATA_DIR / "cache_aqms" / f"{st['uid']}_blok10.json")
+                else:
+                    semua = per_jam_dari_csv(p, parameter.DATA_DIR / "cache_aqms" / f"{st['uid']}.json",
+                                             par["min_kelengkapan_jam"])
                 obs[st["uid"]] = {j: v for j, v in semua.items() if t0 <= j < t1}
     stasiun = [s for s in sumber.STASIUN if obs.get(s["uid"])]
     met = {s["uid"]: meteo.ambil_era5(s["lat"], s["lon"], mulai, selesai, parameter.DATA_DIR / "cache_era5")

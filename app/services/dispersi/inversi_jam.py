@@ -424,6 +424,7 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
     log(f"Kelompok sumber: {len(kel)} | stasiun: {len(stasiun)} | pencilan dibuang: {len(pencilan)} jam-stasiun")
     hasil = {
         "versi": "inversi-per-jam-1",
+        "mode": "setara_deck" if par.get("skema_stabilitas") == "deck" else "sistem",
         "metode": "inversi per jam per segmen (tenaga ahli, inversi_multisegmen_v0_9) dengan uji daya jelas",
         "dibuat": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "periode": {"mulai": str(mulai), "selesai": str(selesai)},
@@ -471,20 +472,27 @@ def jalankan(stasiun: list[dict], obs: dict, met: dict, hujan: dict, fitur: list
     return hasil
 
 
+BERKAS_HASIL = "hasil_inversi_jam.json"
+BERKAS_HASIL_DECK = "hasil_inversi_jam_deck.json"      # mode setara deck; pembanding, tidak dipakai peta
+
+
 def muat_hasil(path=None) -> dict | None:
     import json
-    p = path or parameter.DATA_DIR / "hasil_inversi_jam.json"
+    p = path or parameter.DATA_DIR / BERKAS_HASIL
     if not p.exists():
         return None
     with open(p, encoding="utf-8") as fh:
         return json.load(fh)
 
 
-def jalankan_dari_db(mulai, selesai, keluar=None, log=lambda *_: None) -> dict:
-    """Data sensor dari basis data, angin ERA5; disimpan ke `keluar` (bawaan DATA_DIR/hasil_inversi_jam.json)."""
+def jalankan_dari_db(mulai, selesai, keluar=None, log=lambda *_: None, setara_deck: bool = False) -> dict:
+    """Data sensor dari basis data, cuaca ERA5; disimpan ke `keluar` (bawaan DATA_DIR/hasil_inversi_jam.json,
+    atau hasil_inversi_jam_deck.json untuk mode setara deck)."""
     from app.services.dispersi import jalankan as jl, meteo
 
     par = parameter.muat_parameter()
+    if setara_deck:
+        par = parameter.setara_deck(par)
     obs = jl.obs_dari_db(mulai, selesai, par)
     stasiun = [s for s in sumber.STASIUN if obs.get(s["uid"])]
     if not stasiun:
@@ -495,7 +503,7 @@ def jalankan_dari_db(mulai, selesai, keluar=None, log=lambda *_: None) -> dict:
     fitur = sumber.muat_geojson(parameter.DATA_DIR / "sumber.geojson")
     hasil = jalankan(stasiun, obs, met, hujan, fitur, par, mulai, selesai, log=log)
     hasil["sumber_data_sensor"] = "basis data (tanpa baris estimasi)"
-    jl.simpan(hasil, keluar or parameter.DATA_DIR / "hasil_inversi_jam.json")
+    jl.simpan(hasil, keluar or parameter.DATA_DIR / (BERKAS_HASIL_DECK if setara_deck else BERKAS_HASIL))
     return hasil
 
 

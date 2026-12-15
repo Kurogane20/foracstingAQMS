@@ -173,7 +173,7 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
                 luas += abs(_luas(cincin[0])) - sum(abs(_luas(h)) for h in cincin[1:])
             ex, ey = np.concatenate(ex), np.concatenate(ey)
             w = np.full(len(ex), luas / len(ex))
-            sy0 = np.full(len(ex), sel_m / 4.3)
+            sy0 = np.full(len(ex), sel_m / 4.3 if par.get("sebaran_awal", True) else 0.0)
             ukuran = ("luas", luas / 1e4)
         elif geom["type"] in ("LineString", "MultiLineString"):
             luar = None
@@ -236,7 +236,8 @@ def susun_kelompok(fitur: list[dict], proj: Proyeksi, par: dict, sel_m: float,
         hasil.append(Kelompok(
             kunci=kunci, wilayah=k["wilayah"], jenis=k["jenis"], fitur=k["fitur"],
             timur=np.concatenate(k["e"]), utara=np.concatenate(k["n"]), bobot=w / w.sum(),
-            sy0=np.concatenate(k["sy0"]), sz0=np.full(n, k["par"]["sigma_z0_m"]),
+            sy0=np.concatenate(k["sy0"]),
+            sz0=np.full(n, k["par"]["sigma_z0_m"] if par.get("sebaran_awal", True) else 0.0),
             h=np.full(n, k["par"]["tinggi_pelepasan_m"]),
             luas_ha=round(k["luas"], 1), panjang_km=round(k["panjang"], 2), titik=k["titik"],
             jarak_min_km=round(k["dmin"] / 1000.0, 2),

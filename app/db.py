@@ -360,6 +360,35 @@ def get_hourly_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
         conn.close()
 
 
+def get_blok10_pm(uid: str, start_unix: int, end_unix: int) -> dict[int, dict]:
+    """Jumlah per blok 10 menit debu dan angin untuk inversi mode setara deck (ekspor_csv.jam_dari_blok).
+
+    Baris estimasi tidak dipakai; debu hanya baris TSP > 0; arah angin pada kecepatan 0 tidak ikut."""
+    conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
+    try:
+        cursor = conn.cursor()
+        arah = "wind_speed > 0 AND wind_dir BETWEEN 0 AND 360"
+        cursor.execute(
+            f"""
+            SELECT FLOOR(datetime_unix / 600) * 600 AS blok,
+                   SUM(tsp > 0), SUM(IF(tsp > 0, tsp, 0)), SUM(IF(tsp > 0, pm_10, 0)), SUM(IF(tsp > 0, pm_25, 0)),
+                   SUM(tsp > 0 AND pm_10 BETWEEN tsp * 0.299 AND tsp * 0.401
+                       AND pm_25 BETWEEN tsp * 0.099 AND tsp * 0.201),
+                   SUM(wind_speed >= 0), SUM(IF(wind_speed >= 0, wind_speed, 0)),
+                   SUM({arah}), SUM(IF({arah}, SIN(RADIANS(wind_dir)), 0)), SUM(IF({arah}, COS(RADIANS(wind_dir)), 0))
+            FROM t_loggers
+            WHERE uid = %s AND deleted_at IS NULL AND (sumber_data IS NULL OR sumber_data <> 'estimasi')
+              AND datetime_unix >= %s AND datetime_unix < %s
+            GROUP BY blok
+            """,
+            (uid, int(start_unix), int(end_unix)),
+        )
+        kunci = ("n", "tsp", "pm10", "pm25", "n_pm_rumus", "nw", "us", "na", "ss", "sc")
+        return {int(r[0]): {k: float(v or 0) for k, v in zip(kunci, r[1:])} for r in cursor.fetchall()}
+    finally:
+        conn.close()
+
+
 def _ensure_emission_sources_table(cursor) -> None:
     cursor.execute(
         """
