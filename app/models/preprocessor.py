@@ -8,7 +8,7 @@ jangkar, dan tidak dihitung dalam skor.
 
 Hal yang sama berlaku untuk angka yang BUKAN hasil ukur (lihat
 services.dispersi.mutu_data): baris estimasi isian server, TSP ≤ 0 (sensor gagal
-ukur), periode simulasi logger, dan PM yang dihitung logger dari TSP. Nilai aktual
+ukur), periode simulasi logger atau gangguan sensor, dan PM yang dihitung logger dari TSP. Nilai aktual
 pembanding di services.accuracy memakai saringan yang sama.
 """
 import logging
@@ -23,7 +23,7 @@ from app.config import (
     MIN_READINGS_PER_HOUR, PREDICT_HISTORY_HOURS, TRAIN_HISTORY_HOURS,
 )
 
-from app.services.dispersi.mutu_data import DIKECUALIKAN, PM, PORSI_PM_RUMUS
+from app.services.dispersi.mutu_data import DIKECUALIKAN, PM, POLUTAN, PORSI_PM_RUMUS
 
 logger = logging.getLogger(__name__)
 
@@ -40,22 +40,27 @@ PM_COLS = [
     "pm_25", "pm_25_correction", "pm_10", "pm_10_correction",
     "aqi_index_pm25", "aqi_index_pm10", "aqi_index",
 ]
+# Kolom yang nilainya berasal dari TSP, termasuk indeks gabungan.
+TSP_COLS = ["tsp", "tsp_correction", "aqi_index_tsp", "aqi_index"]
 
 
 def kolom_bukan_ukuran(uid: str, hour_unix: int, n: float, n_pm_rumus: float) -> set[str]:
     """Kolom FEATURE_COLS yang nilainya pada jam ini bukan hasil ukur."""
+    kolom: set[str] = set()
     for p in DIKECUALIKAN:
         if p.uid != uid or hour_unix < p.mulai.timestamp():
             continue
         if p.selesai is not None and hour_unix >= p.selesai.timestamp():
             continue
-        if "tsp" in p.polutan:
+        if set(POLUTAN) <= set(p.polutan):      # simulasi: seluruh baris bukan hasil ukur
             return set(FEATURE_COLS)
+        if "tsp" in p.polutan:
+            kolom |= set(TSP_COLS)
         if set(PM) & set(p.polutan):
-            return set(PM_COLS)
+            kolom |= set(PM_COLS)
     if n and n_pm_rumus >= PORSI_PM_RUMUS * n:
-        return set(PM_COLS)
-    return set()
+        kolom |= set(PM_COLS)
+    return kolom
 
 
 def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
@@ -99,7 +104,7 @@ def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
 
 
 def buang_bukan_ukuran(uid: str, rows: pd.DataFrame) -> pd.DataFrame:
-    """Kosongkan PM hasil hitungan logger dan seluruh nilai pada periode simulasi."""
+    """Kosongkan PM hasil hitungan logger dan nilai pada periode yang dikecualikan."""
     if rows.empty or PM_RUMUS_COL not in rows.columns:
         return rows
     out = rows.drop(columns=PM_RUMUS_COL).reset_index(drop=True)

@@ -209,6 +209,24 @@ def test_periode_simulasi_dikosongkan_hanya_untuk_stasiunnya():
     assert pp.buang_bukan_ukuran("AQI01B", rows)["tsp"].notna().all()
 
 
+def test_gangguan_tsp_aqi05s_hanya_mengosongkan_tsp():
+    jam = ["2026-12-04 22:00", "2026-12-04 23:00", "2026-12-05 07:00", "2026-12-05 08:00",
+           "2026-12-06 03:00", "2026-12-06 04:00", "2026-12-08 04:00", "2026-12-08 05:00"]
+    buang = [False, True, True, False, False, True, True, False]
+    rows = _rows(jam)
+    rows[pp.PM_RUMUS_COL] = 0
+    out = pp.buang_bukan_ukuran("AQI05S", rows)
+    for c in FEATURE_COLS:
+        harap = buang if c in pp.TSP_COLS else [False] * len(jam)
+        assert out[c].isna().tolist() == harap, c
+    assert pp.buang_bukan_ukuran("AQI05B", rows)["tsp"].notna().all()
+
+
+def test_gangguan_tsp_bersamaan_pm_rumus_mengosongkan_keduanya():
+    jam = int(pd.Timestamp("2026-12-07 00:00", tz="UTC").timestamp())
+    assert pp.kolom_bukan_ukuran("AQI05S", jam, 60, 60) == set(pp.TSP_COLS) | set(pp.PM_COLS)
+
+
 def test_rows_tanpa_kolom_rumus_atau_kosong_tidak_berubah():
     rows = _rows(["2026-03-01 00:00"])
     assert pp.buang_bukan_ukuran("AQI05S", rows) is rows

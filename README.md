@@ -67,7 +67,7 @@ Yang sengaja **tidak** dipakai: prakiraan cuaca NWP (Open-Meteo) untuk jam targe
 ### Keterbatasan yang perlu diketahui
 
 - Prakiraan titik adalah **median**, bukan rata-rata. Untuk konsentrasi yang condong-kanan, median berada di bawah rata-rata, sehingga bias rata-ratanya negatif (lihat `bias` di laporan). Untuk peringatan dini gunakan batas atas (P90), bukan titiknya.
-- Model dilatih, memprediksi, dan dinilai **hanya dari hasil ukur**. Baris estimasi, TSP ≤ 0, periode simulasi logger, dan PM yang dihitung logger dari TSP dikosongkan (`app/services/dispersi/mutu_data.py`). Akibatnya stasiun yang PM-nya terus dihitung dari TSP tidak punya prakiraan PM (`null`).
+- Model dilatih, memprediksi, dan dinilai **hanya dari hasil ukur**. Baris estimasi, TSP ≤ 0, periode simulasi logger, periode dugaan gangguan sensor (TSP AQI05S 5 dan 6–8 Des 2026), dan PM yang dihitung logger dari TSP dikosongkan (`app/services/dispersi/mutu_data.py`). Akibatnya stasiun yang PM-nya terus dihitung dari TSP tidak punya prakiraan PM (`null`).
 - Lonjakan mendadak tetap sulit diramal dari riwayat sensor saja; lihat blok `exceedance` (POD/FAR/CSI) di laporan untuk kemampuan deteksi sebenarnya.
 - Ambang pada blok `exceedance` adalah baku mutu **24 jam** PP 22/2021 yang diterapkan pada nilai per jam — indikator peringatan, bukan penilaian kepatuhan.
 - Indeks (`aqi_index*`) diramal sebagai deret tersendiri, belum diturunkan dari konsentrasi prakiraan.
