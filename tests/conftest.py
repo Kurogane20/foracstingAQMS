@@ -63,7 +63,7 @@ def fast_params():
 def models_dir(tmp_path, monkeypatch):
     """Arahkan semua modul yang menulis artefak ke folder sementara."""
     for mod in ("app.models.forecaster", "app.models.pipeline", "app.models.tuning",
-                "app.models.peluang"):
+                "app.models.peluang", "app.models.gabungan"):
         monkeypatch.setattr(f"{mod}.MODELS_DIR", str(tmp_path))
     from app.models import forecaster
     monkeypatch.setattr(forecaster, "_cache", {})

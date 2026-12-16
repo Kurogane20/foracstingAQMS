@@ -89,6 +89,7 @@ air_quality_forecast/
 │   │   ├── forecaster.py    # LightGBM titik/P10/P90, simpan & muat model
 │   │   ├── calibration.py   # Penyusutan α dan interval konformal
 │   │   ├── backtest.py      # Rolling-origin, metrik, uji Diebold–Mariano
+│   │   ├── gabungan.py      # Model TSP semua stasiun + data jam berjalan
 │   │   ├── pipeline.py      # Alur latih (fit_sensor) dan prediksi
 │   │   └── tuning.py        # Optuna untuk hiperparameter LightGBM
 │   ├── routers/             # prediction, training, accuracy, dispersion
@@ -164,7 +165,16 @@ Layanan memprediksi semua sensor sendiri **tiap jam pada menit tetap** (bawaan `
 |---|---|---|
 | `PREDICT_SCHEDULE_MINUTE` | `55` | Menit pada setiap jam (0–59) |
 | `INTERNAL_SCHEDULER` | `1` | `0` mematikan penjadwal internal, mis. bila prediksi dipicu dari luar (`POST /predict/all`) |
+| `TSP_GABUNGAN` | `0` | `1` memakai model TSP gabungan dengan data jam berjalan |
 | `PELUANG_BAYANGAN` | `0` | `1` menyalakan model peluang TSP mode bayangan |
+
+### Model TSP gabungan dengan data jam berjalan
+
+`TSP_GABUNGAN=1` mengganti prakiraan **TSP** dengan satu model untuk semua stasiun yang juga memakai bacaan menit 0–49 jam berjalan dan keadaan stasiun lain (`app/models/gabungan.py`). Parameter lain tetap dari model per stasiun, termasuk `tsp_correction` dan `aqi_index_tsp`. Dilatih ulang tiap 7 hari di akhir siklus per jam (±5 menit); laporannya di `saved_models/_tsp_gabungan/backtest.json`.
+
+Prakiraan kembali ke model per stasiun bila dijalankan sebelum menit 50, bacaan jam berjalan kurang dari 25, atau modelnya belum ada. Maka `PREDICT_SCHEDULE_MINUTE` harus 50–59.
+
+Langkah 1 adalah jam berjalan, yang sebagian besar sudah terukur. Galatnya yang kecil **bukan** ukuran kemampuan meramal; nilai model dari langkah 2–6.
 
 ### Model peluang TSP (mode bayangan)
 

@@ -64,6 +64,12 @@ def _hourly_predict_worker() -> None:
                     logger.error(f"[scheduler] accuracy check failed for {uid}: {e}")
             logger.info(f"[scheduler] Accuracy check complete for {len(uids)} sensors")
 
+            # model TSP gabungan (bawaan mati): latih ulang berkala, dipakai mulai siklus berikutnya
+            from app.models.gabungan import gabungan_aktif
+            if gabungan_aktif():
+                from app.services.tsp_gabungan import latih_bila_perlu
+                latih_bila_perlu(uids)
+
             # peluang melewati ambang, mode bayangan (bawaan mati); paling akhir agar tidak menunda prakiraan
             from app.models.peluang import bayangan_aktif
             if bayangan_aktif():

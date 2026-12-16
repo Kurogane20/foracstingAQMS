@@ -113,6 +113,8 @@ def buang_bukan_ukuran(uid: str, rows: pd.DataFrame) -> pd.DataFrame:
         for c in kolom_bukan_ukuran(uid, int(jam), float(n or 0), float(r or 0)):
             kosong.setdefault(c, []).append(i)
     for c, baris in kosong.items():
+        if c not in out.columns:      # pemanggil boleh membawa sebagian kolom saja
+            continue
         out[c] = pd.to_numeric(out[c], errors="coerce").astype("float64")
         out.loc[baris, c] = np.nan
     return out
