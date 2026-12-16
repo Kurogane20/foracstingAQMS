@@ -1,5 +1,6 @@
 """Alur latih dan prediksi per sensor."""
 import json
+import logging
 import os
 from datetime import datetime, timezone
 
@@ -10,6 +11,7 @@ from app.config import (
     FEATURE_COLS, MODELS_DIR, N_FORECAST_HOURS, PHYSICAL_LIMITS, PRIMARY_PARAM,
     MAX_ANCHOR_AGE_HOURS,
 )
+from app.models import gabungan
 from app.models.backtest import (
     backtest_target, fit_calibration, normalized_mae, plan_folds, score_target,
 )
@@ -18,6 +20,8 @@ from app.models.features import build_rows, from_model_space, to_model_space
 from app.models.forecaster import fit_models, load_bundle, predict_deltas, save_bundle
 from app.models.preprocessor import load_for_predict, load_for_training
 from app.training_progress import set_phase
+
+logger = logging.getLogger(__name__)
 
 REPORT_FILENAME = "backtest.json"
 
@@ -142,6 +146,20 @@ def _clip(values: np.ndarray, col: str) -> np.ndarray:
     return values if limits is None else np.clip(values, limits[0], limits[1])
 
 
+def _pakai_gabungan(uid: str, last_time: pd.Timestamp, point: dict, lower: dict, upper: dict) -> None:
+    """Ganti prakiraan TSP dengan model gabungan; bila tidak bisa, biarkan yang lama."""
+    try:
+        baris = gabungan.prakirakan(uid, last_time)
+    except Exception as e:
+        logger.error(f"[gabungan] {uid} gagal, memakai model per stasiun: {e}")
+        return
+    if baris is None:
+        logger.info(f"[gabungan] {uid} memakai model per stasiun")
+        return
+    for store, values in zip((point, lower, upper), zip(*baris)):
+        store[gabungan.PARAM] = list(values)
+
+
 def run_prediction(uid: str) -> list:
     """Prakiraan 6 jam ke depan dari jam penuh terakhir.
 
@@ -187,6 +205,9 @@ def run_prediction(uid: str) -> list:
             f"Data sensor {uid} basi: tidak ada bacaan sah dalam "
             f"{MAX_ANCHOR_AGE_HOURS + 1} jam terakhir, prakiraan tidak dibuat."
         )
+
+    if gabungan.gabungan_aktif() and point[gabungan.PARAM][0] is not None:
+        _pakai_gabungan(uid, last_time, point, lower, upper)
 
     results = []
     for step in range(1, N_FORECAST_HOURS + 1):
