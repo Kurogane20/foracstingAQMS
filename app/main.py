@@ -64,6 +64,12 @@ def _hourly_predict_worker() -> None:
                     logger.error(f"[scheduler] accuracy check failed for {uid}: {e}")
             logger.info(f"[scheduler] Accuracy check complete for {len(uids)} sensors")
 
+            # peluang melewati ambang, mode bayangan (bawaan mati); paling akhir agar tidak menunda prakiraan
+            from app.models.peluang import bayangan_aktif
+            if bayangan_aktif():
+                from app.services.peluang_bayangan import jalankan
+                jalankan(uids)
+
         except Exception as e:
             logger.error(f"[scheduler] Worker cycle failed: {e}")
 

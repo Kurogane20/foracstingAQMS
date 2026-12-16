@@ -91,6 +91,28 @@ def test_fetch_actual_for_step_drops_physically_impossible_columns():
     assert result["tsp"] == pytest.approx(90.0)
 
 
+def test_fetch_actual_for_step_memakai_saringan_hasil_ukur():
+    """Nilai aktual harus tersaring sama dengan data latih: tanpa estimasi, tanpa PM hitungan."""
+    from app.services.accuracy import fetch_actual_for_step
+    conn_mock, cursor_mock = _make_conn_mock()
+    cursor_mock.fetchone.return_value = _hourly_row(n_pm_rumus=58)
+    with patch("app.services.accuracy.mysql.connector.connect", return_value=conn_mock):
+        result = fetch_actual_for_step(UID, TARGET_TIME)
+    sql = cursor_mock.execute.call_args[0][0]
+    assert "<> 'estimasi'" in sql and "tsp > 0" in sql
+    assert "pm_25" not in result and "pm_10" not in result and "aqi_index" not in result
+    assert result["tsp"] == pytest.approx(90.0)
+    assert "n_pm_rumus" not in result
+
+
+def test_fetch_actual_for_step_kosong_pada_periode_simulasi():
+    from app.services.accuracy import fetch_actual_for_step
+    conn_mock, cursor_mock = _make_conn_mock()
+    cursor_mock.fetchone.return_value = _hourly_row(n_pm_rumus=0)
+    with patch("app.services.accuracy.mysql.connector.connect", return_value=conn_mock):
+        assert fetch_actual_for_step("AQI06B", datetime(2026, 11, 1, 5)) is None
+
+
 def test_fetch_actual_for_step_returns_none_when_not_found():
     from app.services.accuracy import fetch_actual_for_step
     conn_mock, cursor_mock = _make_conn_mock()

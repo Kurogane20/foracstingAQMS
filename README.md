@@ -67,6 +67,7 @@ Yang sengaja **tidak** dipakai: prakiraan cuaca NWP (Open-Meteo) untuk jam targe
 ### Keterbatasan yang perlu diketahui
 
 - Prakiraan titik adalah **median**, bukan rata-rata. Untuk konsentrasi yang condong-kanan, median berada di bawah rata-rata, sehingga bias rata-ratanya negatif (lihat `bias` di laporan). Untuk peringatan dini gunakan batas atas (P90), bukan titiknya.
+- Model dilatih, memprediksi, dan dinilai **hanya dari hasil ukur**. Baris estimasi, TSP ≤ 0, periode simulasi logger, dan PM yang dihitung logger dari TSP dikosongkan (`app/services/dispersi/mutu_data.py`). Akibatnya stasiun yang PM-nya terus dihitung dari TSP tidak punya prakiraan PM (`null`).
 - Lonjakan mendadak tetap sulit diramal dari riwayat sensor saja; lihat blok `exceedance` (POD/FAR/CSI) di laporan untuk kemampuan deteksi sebenarnya.
 - Ambang pada blok `exceedance` adalah baku mutu **24 jam** PP 22/2021 yang diterapkan pada nilai per jam — indikator peringatan, bukan penilaian kepatuhan.
 - Indeks (`aqi_index*`) diramal sebagai deret tersendiri, belum diturunkan dari konsentrasi prakiraan.
@@ -163,6 +164,16 @@ Layanan memprediksi semua sensor sendiri **tiap jam pada menit tetap** (bawaan `
 |---|---|---|
 | `PREDICT_SCHEDULE_MINUTE` | `55` | Menit pada setiap jam (0–59) |
 | `INTERNAL_SCHEDULER` | `1` | `0` mematikan penjadwal internal, mis. bila prediksi dipicu dari luar (`POST /predict/all`) |
+| `PELUANG_BAYANGAN` | `0` | `1` menyalakan model peluang TSP mode bayangan |
+
+### Model peluang TSP (mode bayangan)
+
+Satu model untuk semua stasiun yang menghitung peluang rata-rata jam TSP melewati 230 µg/m³ pada 6 langkah ke depan (`app/models/peluang.py`). Hasilnya hanya dicatat ke tabel `exceedance_shadow`: tidak ada endpoint, tampilan web, atau notifikasi. Dilatih ulang tiap 7 hari di akhir siklus per jam.
+
+```bash
+python migrations/add_exceedance_shadow.py            # sekali, sebelum PELUANG_BAYANGAN=1
+python scripts/evaluasi_bayangan.py --mulai 2026-12-17 # tertangkap / palsu / CSI vs model titik
+```
 
 ---
 

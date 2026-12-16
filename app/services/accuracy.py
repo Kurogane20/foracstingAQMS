@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from app.config import (
     SENSOR_DB_CONFIG, FEATURE_COLS, PHYSICAL_LIMITS, MIN_READINGS_PER_HOUR, PRIMARY_PARAM,
 )
+from app.models.preprocessor import (
+    PM_RUMUS_COL, SQL_N_PM_RUMUS, SQL_TERUKUR, kolom_bukan_ukuran,
+)
 from app.db import (
     get_unresolved_predictions,
     update_prediction_actuals,
@@ -39,6 +42,9 @@ def fetch_actual_for_step(uid: str, target_time: datetime) -> dict | None:
     dengan `pd.to_datetime(datetime_unix, unit="s")`, jadi maknanya UTC. Memakai
     `.timestamp()` polos akan menafsirkannya sebagai waktu lokal server dan
     menggeser jendela sejauh offset zona waktu.
+
+    Saringan hasil ukur sama dengan data latih (models.preprocessor): model tidak
+    dinilai terhadap baris estimasi, simulasi, atau PM yang dihitung dari TSP.
     """
     target_unix = int(target_time.replace(tzinfo=timezone.utc).timestamp())
     conn = mysql.connector.connect(**SENSOR_DB_CONFIG)
@@ -47,14 +53,17 @@ def fetch_actual_for_step(uid: str, target_time: datetime) -> dict | None:
         cursor = conn.cursor(dictionary=True)
         cols_sql = ", ".join(f"AVG(`{c}`) AS `{c}`" for c in FEATURE_COLS)
         cursor.execute(
-            f"SELECT {cols_sql}, COUNT(*) AS n_readings FROM t_loggers "
+            f"SELECT {cols_sql}, COUNT(*) AS n_readings, {SQL_N_PM_RUMUS} AS {PM_RUMUS_COL} FROM t_loggers "
             "WHERE uid = %s AND datetime_unix >= %s AND datetime_unix < %s "
-            "AND deleted_at IS NULL",
+            f"AND deleted_at IS NULL AND {SQL_TERUKUR}",
             (uid, target_unix, target_unix + 3600),
         )
         row = cursor.fetchone()
         if row is None or (row.get("n_readings") or 0) < MIN_READINGS_PER_HOUR:
             return None
+
+        bukan_ukuran = kolom_bukan_ukuran(
+            uid, target_unix, float(row["n_readings"]), float(row.get(PM_RUMUS_COL) or 0))
 
         # Terapkan batas fisik yang sama seperti pada data latih. Tanpa ini,
         # sensor tanpa modul cuaca melaporkan mmhg/temp/humidity = 0 sementara
@@ -62,6 +71,8 @@ def fetch_actual_for_step(uid: str, target_time: datetime) -> dict | None:
         # satuan yang menenggelamkan seluruh metrik.
         actual: dict[str, float] = {}
         for col in FEATURE_COLS:
+            if col in bukan_ukuran:
+                continue
             val = row.get(col)
             if val is None:
                 continue
