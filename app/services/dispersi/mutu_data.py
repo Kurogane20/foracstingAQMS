@@ -10,6 +10,8 @@ Tiga lapis:
    Ditemukan Mei–Nov 2026 di 10 stasiun (mis. AQI02B/03B terus-menerus, AQI01G sampai 10 Nov).
 3. Simulasi logger (DIKECUALIKAN): TSP juga acak, jadi seluruh jam dibuang. Ditemukan dari pola
    nilai; payload logger tidak punya penanda simulasi, jadi daftar ini diperbarui bila ada periode baru.
+   Daftar yang sama memuat dugaan gangguan sensor; di sana hanya polutan yang terganggu yang dibuang.
+   Data di basis data dan dasbor tidak diubah.
 """
 from __future__ import annotations
 
@@ -38,12 +40,18 @@ def _utc(*a: int) -> datetime:
     return datetime(*a, tzinfo=timezone.utc)
 
 
-# Batas dibulatkan ke hari (UTC) yang mencakup seluruh periode.
+# Batas simulasi dibulatkan ke hari (UTC), gangguan sensor ke jam, mencakup seluruh periode.
 DIKECUALIKAN: list[Pengecualian] = [
     Pengecualian("AQI06B", _utc(2026, 10, 26), _utc(2026, 11, 28), POLUTAN,
                  "simulasi logger 26 Okt ±15:00 – 27 Nov ±12:00 WITA: TSP seragam 30–200, PM = TSP × faktor acak"),
     Pengecualian("AQI05S", _utc(2026, 11, 2), _utc(2026, 11, 18), POLUTAN,
                  "simulasi logger 2 Nov 21:29 – 17 Nov ±13:00 WITA (pola sama dengan AQI06B)"),
+    # Dugaan dari pola data, belum dikonfirmasi tim lapangan. TSP melonjak dari ±10 ke > 1.600 dalam
+    # hitungan menit dan bertahan, sementara PM10 tetap ±5.
+    Pengecualian("AQI05S", _utc(2026, 12, 4, 23), _utc(2026, 12, 5, 8), ("tsp",),
+                 "dugaan gangguan sensor TSP 5 Des ±07:45–15:35 WITA: TSP jam 1.562–3.279, PM10 ±5"),
+    Pengecualian("AQI05S", _utc(2026, 12, 6, 4), _utc(2026, 12, 8, 5), ("tsp",),
+                 "dugaan gangguan sensor TSP 6 Des ±12:55 – 8 Des ±12:45 WITA: TSP jam 1.290–2.259, PM10 ±4"),
 ]
 
 

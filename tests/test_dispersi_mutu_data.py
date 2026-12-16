@@ -32,6 +32,15 @@ def test_simulasi_aqi05s_berbatas_2_sampai_17_nov():
     assert sorted(obs["AQI05S"]) == [jam[0], jam[3]]
 
 
+def test_gangguan_tsp_aqi05s_pm_tetap_dipakai():
+    sebelum, kena, sesudah = _jam(2026, 12, 6, 3), _jam(2026, 12, 7), _jam(2026, 12, 8, 5)
+    obs, ringkasan = mutu_data.saring({"AQI05S": {j: _nilai() for j in (sebelum, kena, sesudah)}})
+
+    assert "tsp" not in obs["AQI05S"][kena] and obs["AQI05S"][kena]["pm10"] == 50.0
+    assert obs["AQI05S"][sebelum]["tsp"] == obs["AQI05S"][sesudah]["tsp"] == 100.0
+    assert [(r["polutan"], r["jam"]) for r in ringkasan] == [(["tsp"], 1)]
+
+
 def test_pm_cocok_rumus_logger_dibuang_tsp_tetap():
     j = _jam(2026, 9, 1, 3)
     obs, ringkasan = mutu_data.saring({"AQI02B": {j: _nilai(80.0, n_rumus=12), j + 3600: _nilai(80.0, n_rumus=11)},
