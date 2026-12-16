@@ -199,6 +199,30 @@ def save_predictions(uid: str, predicted_at: datetime, predictions: list[dict]) 
         conn.close()
 
 
+def save_exceedance_shadow(uid: str, param: str, threshold: float, predicted_at: datetime,
+                           model_trained_at: datetime, rows: list[dict]) -> None:
+    """Catat peluang melewati ambang (mode bayangan; lihat app/models/peluang.py)."""
+    conn = mysql.connector.connect(**RESULT_DB_CONFIG)
+    try:
+        cursor = conn.cursor()
+        cursor.executemany(
+            """
+            INSERT INTO exceedance_shadow
+                (uid, param, threshold, predicted_at, target_time, step,
+                 probability, anchor_value, model_trained_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            [(uid, param, threshold, predicted_at, r["target_time"], r["step"],
+              r["probability"], r["anchor_value"], model_trained_at) for r in rows],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+BATAS_AKTUAL_HARI = 14
+
+
 def get_unresolved_predictions(uid: str) -> list[dict]:
     """Prediksi yang jam targetnya SUDAH SELESAI dan belum punya nilai aktual.
 
@@ -206,16 +230,21 @@ def get_unresolved_predictions(uid: str) -> list[dict]:
     Dulu syaratnya `target_time <= NOW()`: begitu ada 10 bacaan, rata-rata dari
     beberapa menit pertama tercatat permanen sebagai "aktual satu jam". NOW()
     juga mengikuti zona waktu sesi MySQL, padahal kolomnya UTC.
+
+    Dibatasi BATAS_AKTUAL_HARI ke belakang: jam yang tidak pernah punya hasil ukur
+    (estimasi, sensor mati) tidak akan terisi, dan tanpa batas ia dikueri ulang tiap jam
+    selamanya. Kiriman susulan logger tiba paling lambat sepekan.
     """
     conn = mysql.connector.connect(**RESULT_DB_CONFIG)
     try:
         cursor = conn.cursor(dictionary=True)
         cursor.execute(
-            """
+            f"""
             SELECT uid, target_time, step, predicted_at
             FROM predictions
             WHERE uid = %s
               AND target_time <= UTC_TIMESTAMP() - INTERVAL 1 HOUR
+              AND target_time >= UTC_TIMESTAMP() - INTERVAL {BATAS_AKTUAL_HARI} DAY
               AND actual_values IS NULL
             ORDER BY target_time ASC
             """,

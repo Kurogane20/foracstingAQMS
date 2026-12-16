@@ -33,3 +33,13 @@ def test_migrasi_menambah_kolom_yang_sama():
     src = open(os.path.join(ROOT, "migrations", "add_bounds_actuals_drift.py")).read()
     for kolom in ("lower_bounds", "upper_bounds", "actual_values", "drift_score", "last_accuracy_check_at"):
         assert f'"{kolom}"' in src, kolom
+
+
+def test_exceedance_shadow_sama_di_init_dan_migrasi_dan_memuat_kolom_yang_ditulis():
+    ddl = _ddl("exceedance_shadow")
+    src = open(os.path.join(ROOT, "migrations", "add_exceedance_shadow.py")).read()
+    m = re.search(r"CREATE TABLE IF NOT EXISTS exceedance_shadow \((.*?)\n    \)", src, re.S)
+    assert ddl == m.group(1)
+    for kolom in ("uid", "param", "threshold", "predicted_at", "target_time", "step",
+                  "probability", "anchor_value", "model_trained_at"):
+        assert re.search(rf"\b{kolom}\b", ddl), kolom

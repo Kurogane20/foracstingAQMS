@@ -135,8 +135,8 @@ def test_extend_to_is_noop_when_current():
 
 def test_fetch_hourly_rows_aggregates_in_sql_and_closes_connection():
     cursor = MagicMock()
-    cursor.description = [("hour_start",), (pp.COUNT_COL,)] + [(c,) for c in FEATURE_COLS]
-    cursor.fetchall.return_value = [(1772323200, 60) + (1.0,) * len(FEATURE_COLS)]
+    cursor.description = [("hour_start",), (pp.COUNT_COL,), (pp.PM_RUMUS_COL,)] + [(c,) for c in FEATURE_COLS]
+    cursor.fetchall.return_value = [(1772323200, 60, 0) + (1.0,) * len(FEATURE_COLS)]
     conn = MagicMock()
     conn.cursor.return_value = cursor
 
@@ -147,12 +147,13 @@ def test_fetch_hourly_rows_aggregates_in_sql_and_closes_connection():
     sql, params = cursor.execute.call_args[0]
     assert "GROUP BY hour_start" in sql and "COUNT(*)" in sql and "AVG(`tsp`)" in sql
     assert "deleted_at IS NULL" in sql
+    assert "tsp > 0" in sql and "<> 'estimasi'" in sql and "sumber_data IS NULL" in sql
     uid, cutoff = params
     assert uid == "AQI01B"
     # Batas bawah jatuh tepat di awal jam, jadi bin pertama tidak pernah terpotong.
     assert cutoff % 3600 == 0
     assert cutoff == (1772330000 // 3600 - 24) * 3600
-    assert list(rows.columns) == ["hour_start", pp.COUNT_COL] + FEATURE_COLS
+    assert list(rows.columns) == ["hour_start", pp.COUNT_COL, pp.PM_RUMUS_COL] + FEATURE_COLS
     conn.close.assert_called_once()
 
 
@@ -182,3 +183,43 @@ def test_load_hourly_excludes_the_hour_in_progress():
     with patch("app.models.preprocessor.fetch_hourly_rows", return_value=_rows(hours)):
         df = pp.load_hourly("AQI01B", hours=48, now=now)
     assert df.index[-1] == pd.Timestamp("2026-03-01 04:00")
+
+
+# ── Hanya hasil ukur ─────────────────────────────────────────────────────────
+
+def test_pm_hasil_hitungan_dikosongkan_tsp_tetap():
+    """Logger mode RK300 menulis PM = TSP × faktor acak; melatih PM dari jam itu
+    berarti melatih model pada rumus, bukan pada udara."""
+    rows = _rows(["2026-03-01 00:00", "2026-03-01 01:00"])
+    rows[pp.PM_RUMUS_COL] = [12, 11]                     # 20 % dan 18 % dari 60 baris
+    out = pp.buang_bukan_ukuran("AQI01B", rows)
+    assert out.loc[0, pp.PM_COLS].isna().all()
+    assert out.loc[0, "tsp"] == 50.0 and out.loc[0, "aqi_index_tsp"] == 50.0
+    assert out.loc[1, FEATURE_COLS].notna().all()
+    assert pp.PM_RUMUS_COL not in out.columns
+
+
+def test_periode_simulasi_dikosongkan_hanya_untuk_stasiunnya():
+    jam = ["2026-11-01 23:00", "2026-11-02 00:00", "2026-11-17 23:00", "2026-11-18 00:00"]
+    rows = _rows(jam)
+    rows[pp.PM_RUMUS_COL] = 0
+    out = pp.buang_bukan_ukuran("AQI05S", rows)
+    assert out["tsp"].isna().tolist() == [False, True, True, False]
+    assert out["noise"].isna().tolist() == [False, True, True, False]
+    assert pp.buang_bukan_ukuran("AQI01B", rows)["tsp"].notna().all()
+
+
+def test_rows_tanpa_kolom_rumus_atau_kosong_tidak_berubah():
+    rows = _rows(["2026-03-01 00:00"])
+    assert pp.buang_bukan_ukuran("AQI05S", rows) is rows
+    kosong = rows.iloc[0:0]
+    assert pp.buang_bukan_ukuran("AQI05S", kosong) is kosong
+
+
+def test_load_hourly_menerapkan_saringan():
+    rows = _rows(pd.date_range("2026-03-01 00:00", periods=3, freq="h"))
+    rows[pp.PM_RUMUS_COL] = [60, 0, 60]
+    with patch("app.models.preprocessor.fetch_hourly_rows", return_value=rows):
+        df = pp.load_hourly("AQI02B", hours=48, now=pd.Timestamp("2026-03-01 03:10", tz="UTC"))
+    assert df["pm_25"].isna().tolist() == [True, False, True]
+    assert df["tsp"].notna().all()

@@ -5,6 +5,11 @@ celah berjam-jam (bahkan berhari-hari) diinterpolasi garis lurus lalu dilatihkan
 seolah-olah pengukuran. Model pohon menerima NaN apa adanya, jadi jam yang tidak
 terukur cukup dibiarkan kosong: ia tidak menjadi target latih, tidak menjadi
 jangkar, dan tidak dihitung dalam skor.
+
+Hal yang sama berlaku untuk angka yang BUKAN hasil ukur (lihat
+services.dispersi.mutu_data): baris estimasi isian server, TSP ≤ 0 (sensor gagal
+ukur), periode simulasi logger, dan PM yang dihitung logger dari TSP. Nilai aktual
+pembanding di services.accuracy memakai saringan yang sama.
 """
 import logging
 import time
@@ -18,9 +23,39 @@ from app.config import (
     MIN_READINGS_PER_HOUR, PREDICT_HISTORY_HOURS, TRAIN_HISTORY_HOURS,
 )
 
+from app.services.dispersi.mutu_data import DIKECUALIKAN, PM, PORSI_PM_RUMUS
+
 logger = logging.getLogger(__name__)
 
 COUNT_COL = "n_readings"
+PM_RUMUS_COL = "n_pm_rumus"
+
+# Syarat baris hasil ukur, dipakai bersama oleh data latih, data prediksi, dan nilai aktual.
+SQL_TERUKUR = "tsp > 0 AND (sumber_data IS NULL OR sumber_data <> 'estimasi')"
+# Jumlah baris yang PM-nya cocok rumus logger TSP × faktor (mutu_data.cocok_rumus_pm).
+SQL_N_PM_RUMUS = ("SUM(pm_10 BETWEEN tsp * 0.299 AND tsp * 0.401 "
+                  "AND pm_25 BETWEEN tsp * 0.099 AND tsp * 0.201)")
+# Kolom yang nilainya berasal dari PM; `aqi_index` gabungan ikut karena memuat indeks PM.
+PM_COLS = [
+    "pm_25", "pm_25_correction", "pm_10", "pm_10_correction",
+    "aqi_index_pm25", "aqi_index_pm10", "aqi_index",
+]
+
+
+def kolom_bukan_ukuran(uid: str, hour_unix: int, n: float, n_pm_rumus: float) -> set[str]:
+    """Kolom FEATURE_COLS yang nilainya pada jam ini bukan hasil ukur."""
+    for p in DIKECUALIKAN:
+        if p.uid != uid or hour_unix < p.mulai.timestamp():
+            continue
+        if p.selesai is not None and hour_unix >= p.selesai.timestamp():
+            continue
+        if "tsp" in p.polutan:
+            return set(FEATURE_COLS)
+        if set(PM) & set(p.polutan):
+            return set(PM_COLS)
+    if n and n_pm_rumus >= PORSI_PM_RUMUS * n:
+        return set(PM_COLS)
+    return set()
 
 
 def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
@@ -32,7 +67,8 @@ def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
     jam), sehingga yang dilatihkan dan yang dipakai menilai adalah besaran yang
     sama.
 
-    Kolom: `hour_start` (detik UNIX, UTC), `n_readings`, lalu FEATURE_COLS.
+    Hanya baris hasil ukur (SQL_TERUKUR). Kolom: `hour_start` (detik UNIX, UTC),
+    `n_readings`, `n_pm_rumus`, lalu FEATURE_COLS.
     """
     # time.time() selalu UTC. pd.Timestamp.now() naif berisi jam dinding lokal
     # server, dan .timestamp() menafsirkannya sebagai UTC — di server WITA
@@ -46,9 +82,10 @@ def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
         cursor.execute(
             f"""
             SELECT FLOOR(datetime_unix / 3600) * 3600 AS hour_start,
-                   COUNT(*) AS {COUNT_COL}, {cols_sql}
+                   COUNT(*) AS {COUNT_COL}, {SQL_N_PM_RUMUS} AS {PM_RUMUS_COL}, {cols_sql}
             FROM t_loggers
             WHERE uid = %s AND datetime_unix >= %s AND deleted_at IS NULL
+              AND {SQL_TERUKUR}
             GROUP BY hour_start
             ORDER BY hour_start ASC
             """,
@@ -59,6 +96,21 @@ def fetch_hourly_rows(uid: str, hours: int) -> pd.DataFrame:
     finally:
         if conn is not None:
             conn.close()
+
+
+def buang_bukan_ukuran(uid: str, rows: pd.DataFrame) -> pd.DataFrame:
+    """Kosongkan PM hasil hitungan logger dan seluruh nilai pada periode simulasi."""
+    if rows.empty or PM_RUMUS_COL not in rows.columns:
+        return rows
+    out = rows.drop(columns=PM_RUMUS_COL).reset_index(drop=True)
+    kosong: dict[str, list[int]] = {}
+    for i, (jam, n, r) in enumerate(zip(rows["hour_start"], rows[COUNT_COL], rows[PM_RUMUS_COL])):
+        for c in kolom_bukan_ukuran(uid, int(jam), float(n or 0), float(r or 0)):
+            kosong.setdefault(c, []).append(i)
+    for c, baris in kosong.items():
+        out[c] = pd.to_numeric(out[c], errors="coerce").astype("float64")
+        out.loc[baris, c] = np.nan
+    return out
 
 
 def to_hourly_frame(rows: pd.DataFrame) -> pd.DataFrame:
@@ -130,7 +182,7 @@ def load_hourly(uid: str, hours: int, now: pd.Timestamp | None = None) -> pd.Dat
     now_utc = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     if now_utc.tzinfo is not None:
         now_utc = now_utc.tz_convert("UTC").tz_localize(None)
-    frame = drop_incomplete_hour(to_hourly_frame(fetch_hourly_rows(uid, hours)), now_utc)
+    frame = drop_incomplete_hour(to_hourly_frame(buang_bukan_ukuran(uid, fetch_hourly_rows(uid, hours))), now_utc)
     clean = apply_quality_filters(frame)
     return extend_to(clean, now_utc.floor("h") - pd.Timedelta(hours=1))
 
